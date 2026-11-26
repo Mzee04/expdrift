@@ -47,6 +47,8 @@ export interface ExperimentSnapshot {
   source: string;
   experiments: RunningExperiment[];
   warnings: string[];
+  /** Reasons the snapshot is not complete (variations or metric definitions that could not be read). Empty = complete. */
+  incomplete?: string[];
 }
 
 export type CallKind = "exposure" | "track" | "identify" | "compare";
@@ -71,6 +73,10 @@ export interface CallSite {
   flag?: string | null;
   /** For compare call sites: value | variant. */
   property?: string;
+  /** For compare call sites: the JS/Python type of the compared literal. */
+  literalType?: "string" | "number" | "boolean";
+  /** For compare call sites: true for === / !== (and Python ==), false for loose == / !=. */
+  strict?: boolean;
   file: string;
   line: number;
   column: number;
@@ -96,6 +102,8 @@ export interface Finding {
   message: string;
   why: string;
   suggestion?: Suggestion | undefined;
+  /** Source line the finding points at (used to tell new occurrences from legacy ones). */
+  lineText?: string | undefined;
   /** Stable key used to diff base vs head; excludes line numbers. */
   key: string;
 }
@@ -107,11 +115,25 @@ export interface Suggestion {
   replacement: string;
 }
 
+/**
+ * - clean: every running experiment was read in full and the PR introduces no drift.
+ * - drift: the PR introduces at least one finding.
+ * - incomplete: no drift found, but some Flagsmith data could not be read (variations, metric definitions, request cap).
+ * - unavailable: Flagsmith was down (network, timeout, 5xx). Misconfiguration (401/403/404) is an error, never this.
+ */
+export type AnalysisStatus = "clean" | "drift" | "incomplete" | "unavailable";
+
 export interface Report {
+  status: AnalysisStatus;
   findings: Finding[];
   unverifiable: CallSite[];
   experiments: RunningExperiment[];
   warnings: string[];
+  /** Why the result is incomplete (empty when complete). */
+  incompleteReasons: string[];
+  /** Findings hidden by `ignore:` entries in the BASE branch's .expdrift.yml. */
+  suppressed: { count: number; rules: string[] };
   checkedAt: string;
+  /** Kept for compatibility: true when status is "unavailable". */
   apiError: boolean;
 }

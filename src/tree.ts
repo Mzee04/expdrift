@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 /** A read-only view of a repository at one point in time (a directory or a git ref). */
@@ -7,13 +7,26 @@ export interface FileTree {
   readonly label: string;
   list(): string[];
   read(path: string): string | null;
+  /** Optional hint: these paths are about to be read, so load them in one go. */
+  preload?(paths: string[]): void;
 }
 
+function inside(root: string, p: string): boolean {
+  const rel = relative(root, p);
+  return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel));
+}
+
+/**
+ * A directory on disk. Symlinks are never followed out of the root: symlinked directories are
+ * skipped (no loops, no escapes) and a symlinked file is read only if its target is inside the root.
+ */
 export class DirTree implements FileTree {
   readonly label: string;
   readonly #root: string;
+  readonly #realRoot: string;
   constructor(root: string) {
     this.#root = root;
+    this.#realRoot = realpathSync(root);
     this.label = root;
   }
   list(): string[] {
@@ -22,51 +35,102 @@ export class DirTree implements FileTree {
       for (const name of readdirSync(dir)) {
         if (name === "node_modules" || name === ".git") continue;
         const full = join(dir, name);
-        const st = statSync(full);
-        if (st.isDirectory()) walk(full);
-        else out.push(relative(this.#root, full).split(sep).join("/"));
+        let st;
+        try {
+          st = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink()) {
+          if (!this.#safeTarget(full)) continue;
+          try {
+            if (statSync(full).isDirectory()) continue; // never walk into symlinked directories
+          } catch {
+            continue; // dangling link
+          }
+          out.push(relative(this.#root, full).split(sep).join("/"));
+        } else if (st.isDirectory()) walk(full);
+        else if (st.isFile()) out.push(relative(this.#root, full).split(sep).join("/"));
       }
     };
     walk(this.#root);
     return out.sort();
   }
-  read(path: string): string | null {
+  #safeTarget(full: string): boolean {
     try {
-      return readFileSync(join(this.#root, path), "utf8");
+      return inside(this.#realRoot, realpathSync(full));
+    } catch {
+      return false;
+    }
+  }
+  read(path: string): string | null {
+    const full = join(this.#root, path);
+    if (!inside(this.#realRoot, join(this.#realRoot, path)) || !this.#safeTarget(full)) return null;
+    try {
+      return readFileSync(full, "utf8");
     } catch {
       return null;
     }
   }
 }
 
+/** A git ref. Files are read in one `git cat-file --batch` call instead of one `git show` per file. */
 export class GitTree implements FileTree {
   readonly label: string;
   readonly #ref: string;
   readonly #cwd: string;
+  readonly #cache = new Map<string, string | null>();
+  /** Number of git processes spawned to read file contents (for tests). */
+  gitReads = 0;
   constructor(ref: string, cwd = process.cwd()) {
     this.#ref = ref;
     this.#cwd = cwd;
     this.label = ref;
   }
   list(): string[] {
-    const out = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", this.#ref], {
+    const out = execFileSync("git", ["ls-tree", "-r", "-z", this.#ref], {
       cwd: this.#cwd,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
-    return out.split("\0").filter(Boolean).sort();
+    // "<mode> <type> <sha>\t<path>": keep regular files only (no symlinks 120000, no submodules).
+    return out
+      .split("\0")
+      .filter(Boolean)
+      .map((l) => /^(\d+) (\w+) [0-9a-f]+\t(.*)$/s.exec(l))
+      .filter((m): m is RegExpExecArray => !!m && m[2] === "blob" && (m[1] === "100644" || m[1] === "100755"))
+      .map((m) => m[3]!)
+      .sort();
+  }
+  preload(paths: string[]): void {
+    const todo = paths.filter((p) => !this.#cache.has(p) && !p.includes("\n"));
+    if (!todo.length) return;
+    this.gitReads++;
+    const buf = execFileSync("git", ["cat-file", "--batch"], {
+      cwd: this.#cwd,
+      input: todo.map((p) => `${this.#ref}:${p}\n`).join(""),
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let pos = 0;
+    for (const p of todo) {
+      const nl = buf.indexOf(10, pos);
+      if (nl === -1) break;
+      const header = buf.subarray(pos, nl).toString("utf8");
+      pos = nl + 1;
+      const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+      if (!m) {
+        this.#cache.set(p, null); // "<name> missing" or ambiguous
+        continue;
+      }
+      const size = Number(m[2]);
+      this.#cache.set(p, m[1] === "blob" ? buf.subarray(pos, pos + size).toString("utf8") : null);
+      pos += size + 1; // content + trailing newline
+    }
   }
   read(path: string): string | null {
-    try {
-      return execFileSync("git", ["show", `${this.#ref}:${path}`], {
-        cwd: this.#cwd,
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      return null;
-    }
+    if (!this.#cache.has(path)) this.preload([path]);
+    return this.#cache.get(path) ?? null;
   }
 }
 
@@ -82,6 +146,6 @@ export class MemoryTree implements FileTree {
     return Object.keys(this.#files).sort();
   }
   read(path: string): string | null {
-    return this.#files[path] ?? null;
+    return Object.prototype.hasOwnProperty.call(this.#files, path) ? this.#files[path]! : null;
   }
 }

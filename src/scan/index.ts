@@ -4,12 +4,18 @@ import type { ScanResult } from "../types.ts";
 import { scanPythonFile } from "./py-scanner.ts";
 import { collectConstants, parse, scanTsFile, type ExportTable } from "./ts-scanner.ts";
 
+export function readConfigText(tree: FileTree): string | null {
+  return tree.read(".expdrift.yml") ?? tree.read(".expdrift.yaml");
+}
+
+/** Loads .expdrift.yml from a tree. The engine always passes the BASE tree, never the PR head. */
 export function loadConfig(tree: FileTree): ExpDriftConfig {
-  return parseConfig(tree.read(".expdrift.yml") ?? tree.read(".expdrift.yaml"));
+  return parseConfig(readConfigText(tree));
 }
 
 export function scanTree(tree: FileTree, cfg: ExpDriftConfig): ScanResult {
   const files = tree.list().filter((f) => shouldScan(f, cfg));
+  tree.preload?.(files);
   const table: ExportTable = new Map();
   const texts = new Map<string, string>();
   for (const f of files) {

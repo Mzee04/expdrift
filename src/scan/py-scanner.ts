@@ -3,6 +3,9 @@ import type { CallSite } from "../types.ts";
 /**
  * Best-effort Python scanner. It tokenizes just enough to find Flagsmith experiment calls with a
  * string-literal first argument and an `identifier=` keyword. It does not evaluate Python.
+ *
+ * Comments, string literals and docstrings (including triple-quoted and prefixed strings) are
+ * masked before matching, so commented-out calls and calls mentioned inside strings are ignored.
  */
 const CALL_RE = /\b(get_experiment_flag|track_event|track_exposure_event)\s*\(/g;
 const STR_RE = /^\s*(?:[rRuUbB]{0,2})?(["'])((?:\\.|(?!\1).)*)\1/;
@@ -53,20 +56,67 @@ function splitTopLevel(args: string): string[] {
   return out;
 }
 
+/**
+ * Returns `text` with comments blanked and the *contents* of every string literal blanked (quotes
+ * kept), preserving every offset and newline. "code" positions stay identical to the original.
+ */
+export function maskPython(text: string): string {
+  const out = text.split("");
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (out[k] !== "\n" && out[k] !== "\r") out[k] = " ";
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === "#") {
+      const end = text.indexOf("\n", i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const triple = text.startsWith(c.repeat(3), i);
+      const q = triple ? c.repeat(3) : c;
+      let j = i + q.length;
+      while (j < text.length) {
+        if (text[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (!triple && text[j] === "\n") break; // unterminated single-line string
+        if (text.startsWith(q, j)) break;
+        j++;
+      }
+      blank(i + q.length, Math.min(j, text.length));
+      i = Math.min(j + q.length, text.length);
+      continue;
+    }
+    i++;
+  }
+  return out.join("");
+}
+
 export function scanPythonFile(file: string, text: string): CallSite[] {
   const lines = text.split(/\r?\n/);
+  const masked = maskPython(text);
   const consts = new Map<string, string>();
   const aliases = new Map<string, string>();
   const flagVars = new Map<string, string | null>();
-  for (const m of text.matchAll(/^([A-Za-z_]\w*)\s*=\s*(["'])((?:\\.|(?!\2).)*)\2\s*$/gm)) consts.set(m[1]!, m[3]!);
-  for (const m of text.matchAll(/^\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*\.[\w.]+)\s*$/gm)) aliases.set(m[1]!, m[2]!);
+  // Assignments are matched on the masked text (so ones inside strings or comments don't count), values read from the original.
+  for (const m of masked.matchAll(/^([A-Za-z_]\w*)\s*=\s*(["'])\s*\2\s*$/gm)) {
+    const orig = /^([A-Za-z_]\w*)\s*=\s*(["'])((?:\\.|(?!\2).)*)\2\s*$/.exec(text.slice(m.index!, m.index! + m[0].length));
+    if (orig) consts.set(orig[1]!, orig[3]!);
+  }
+  for (const m of masked.matchAll(/^\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*\.[\w.]+)\s*$/gm)) aliases.set(m[1]!, m[2]!);
 
   const lineOf = (idx: number) => text.slice(0, idx).split(/\r?\n/).length;
   const out: CallSite[] = [];
-  for (const m of text.matchAll(CALL_RE)) {
+  for (const m of masked.matchAll(CALL_RE)) {
     const method = m[1]!;
     const argStart = m.index! + m[0].length;
     const args = readArgs(text, argStart);
+    if (readArgs(masked, argStart) === null) continue;
     if (args === null) continue;
     const parts = splitTopLevel(args);
     const first = parts[0] ?? "";
@@ -115,6 +165,7 @@ export function scanPythonFile(file: string, text: string): CallSite[] {
   }
   for (const m of text.matchAll(/\b([A-Za-z_]\w*)\.(value|variant)\s*(==|!=)\s*(["'])((?:\\.|(?!\4).)*)\4/g)) {
     if (!flagVars.has(m[1]!)) continue;
+    if (masked[m.index!] !== text[m.index!] || masked.slice(m.index!, m.index! + m[1]!.length) !== m[1]) continue; // inside a comment or string
     const line = lineOf(m.index!);
     const lineText = lines[line - 1] ?? "";
     const lit = `${m[4]}${m[5]}${m[4]}`;
@@ -127,6 +178,8 @@ export function scanPythonFile(file: string, text: string): CallSite[] {
       dynamic: false,
       flag: flagVars.get(m[1]!) ?? null,
       property: m[2]!,
+      literalType: "string",
+      strict: true,
       file,
       line,
       column: col + 1,

@@ -34,7 +34,25 @@ function literalText(e: ts.Expression): string | null {
   return null;
 }
 
-/** Collects exported string constants (and `as const` object members) of one file. */
+/** A literal on the other side of a flag comparison, with its JS type (strings, numbers, booleans). */
+function compareLiteral(e: ts.Expression): { text: string; type: "string" | "number" | "boolean" } | null {
+  const u = unwrap(e);
+  const str = literalText(u);
+  if (str !== null) return { text: str, type: "string" };
+  if (ts.isNumericLiteral(u)) return { text: String(Number(u.text)), type: "number" };
+  if (ts.isPrefixUnaryExpression(u) && u.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(u.operand)) return { text: String(-Number(u.operand.text)), type: "number" };
+  if (u.kind === ts.SyntaxKind.TrueKeyword) return { text: "true", type: "boolean" };
+  if (u.kind === ts.SyntaxKind.FalseKeyword) return { text: "false", type: "boolean" };
+  return null;
+}
+
+/**
+ * Collects exported string constants (and `as const` object members) of one file.
+ * Supported: `export const X = "..."`, `export const MAP = { k: "..." } as const`, and a later
+ * `export { X }` / `export { X as Y }`, `export default { k: "..." }` (as `default.k`), and CommonJS
+ * `module.exports = { k: "..." }` / `exports.k = "..."`. Not supported: values built at runtime,
+ * re-exports from other modules (`export * from`), and `let`/`var` bindings.
+ */
 export function collectConstants(sf: ts.SourceFile): { all: Map<string, string>; exported: Map<string, string> } {
   const all = new Map<string, string>();
   const exported = new Map<string, string>();
@@ -45,13 +63,48 @@ export function collectConstants(sf: ts.SourceFile): { all: Map<string, string>;
       if (!key) continue;
       const init = unwrap(p.initializer);
       const lit = literalText(init);
+      const name = prefix ? `${prefix}.${key}` : key;
       if (lit !== null) {
-        all.set(`${prefix}.${key}`, lit);
-        if (isExported) exported.set(`${prefix}.${key}`, lit);
-      } else if (ts.isObjectLiteralExpression(init)) visitObject(`${prefix}.${key}`, init, isExported);
+        all.set(name, lit);
+        if (isExported) exported.set(name, lit);
+      } else if (ts.isObjectLiteralExpression(init)) visitObject(name, init, isExported);
     }
   };
+  const exportLater: [string, string][] = [];
   for (const stmt of sf.statements) {
+    // export { X } / export { X as Y }
+    if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) exportLater.push([(el.propertyName ?? el.name).text, el.name.text]);
+      continue;
+    }
+    // export default { ... }
+    if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+      const init = unwrap(stmt.expression);
+      if (ts.isObjectLiteralExpression(init)) visitObject("default", init, true);
+      continue;
+    }
+    if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression) && stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const left = stmt.expression.left;
+      const right = unwrap(stmt.expression.right);
+      const lt = left.getText(sf).replace(/\s+/g, "");
+      // module.exports = { ... }
+      if (lt === "module.exports" && ts.isObjectLiteralExpression(right)) {
+        for (const p of right.properties) {
+          if (ts.isShorthandPropertyAssignment(p)) exportLater.push([p.name.text, p.name.text]);
+        }
+        visitObject("", right, true);
+      }
+      // exports.k = "..." / module.exports.k = "..."
+      const m = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)$/.exec(lt);
+      if (m) {
+        const lit = literalText(right);
+        if (lit !== null) {
+          all.set(m[1]!, lit);
+          exported.set(m[1]!, lit);
+        } else if (ts.isObjectLiteralExpression(right)) visitObject(m[1]!, right, true);
+      }
+      continue;
+    }
     if (!ts.isVariableStatement(stmt)) continue;
     if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
     const isExported = !!stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
@@ -63,6 +116,12 @@ export function collectConstants(sf: ts.SourceFile): { all: Map<string, string>;
         all.set(d.name.text, lit);
         if (isExported) exported.set(d.name.text, lit);
       } else if (ts.isObjectLiteralExpression(init)) visitObject(d.name.text, init, isExported);
+    }
+  }
+  for (const [local, as] of exportLater) {
+    for (const [k, v] of all) {
+      if (k === local) exported.set(as, v);
+      else if (k.startsWith(local + ".")) exported.set(as + k.slice(local.length), v);
     }
   }
   return { all, exported };
@@ -103,6 +162,11 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
       const spec = stmt.moduleSpecifier.text;
       if (NODE_SDK.includes(spec)) sdkHint = "node";
       else if (BROWSER_SDK.includes(spec) && sdkHint !== "node") sdkHint = spec.endsWith("react") ? "react" : "browser";
+      const defaultName = stmt.importClause?.name?.text;
+      if (defaultName) {
+        const exports = resolveImport(file, spec, table);
+        for (const [k, v] of exports ?? []) if (k.startsWith("default.")) consts.set(defaultName + k.slice("default".length), v);
+      }
       const named = stmt.importClause?.namedBindings;
       if (named && ts.isNamedImports(named)) {
         const exports = resolveImport(file, spec, table);
@@ -261,13 +325,15 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
     // comparisons: flag.value === 'x', flag.variant !== 'x'
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
-      if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
+      const strictOp = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+      const looseOp = op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
+      if (strictOp || looseOp) {
         for (const [a, b] of [[node.left, node.right], [node.right, node.left]] as const) {
           const cmp = compareTarget(a);
-          const lit = literalText(b);
-          if (cmp && lit !== null) {
+          const lit = compareLiteral(b);
+          if (cmp && lit) {
             const p = pos(b);
-            out.push({ kind: "compare", method: cmp.property, sdk: sdkHint ?? "browser", name: lit, dynamic: false, flag: cmp.flag, property: cmp.property, file, line: p.line + 1, column: p.character + 1, lineText: lines[p.line] ?? "", literal: literalSpan(unwrap(b)) });
+            out.push({ kind: "compare", method: cmp.property, sdk: sdkHint ?? "browser", name: lit.text, literalType: lit.type, strict: strictOp, dynamic: false, flag: cmp.flag, property: cmp.property, file, line: p.line + 1, column: p.character + 1, lineText: lines[p.line] ?? "", literal: lit.type === "string" ? literalSpan(unwrap(b)) : undefined });
           }
         }
       }
@@ -277,10 +343,11 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
       if (cmp) {
         for (const clause of node.caseBlock.clauses) {
           if (!ts.isCaseClause(clause)) continue;
-          const lit = literalText(clause.expression);
-          if (lit === null) continue;
+          const lit = compareLiteral(clause.expression);
+          if (!lit) continue;
           const p = pos(clause.expression);
-          out.push({ kind: "compare", method: cmp.property, sdk: sdkHint ?? "browser", name: lit, dynamic: false, flag: cmp.flag, property: cmp.property, file, line: p.line + 1, column: p.character + 1, lineText: lines[p.line] ?? "", literal: literalSpan(unwrap(clause.expression)) });
+          // switch uses strict equality
+          out.push({ kind: "compare", method: cmp.property, sdk: sdkHint ?? "browser", name: lit.text, literalType: lit.type, strict: true, dynamic: false, flag: cmp.flag, property: cmp.property, file, line: p.line + 1, column: p.character + 1, lineText: lines[p.line] ?? "", literal: lit.type === "string" ? literalSpan(unwrap(clause.expression)) : undefined });
         }
       }
     }

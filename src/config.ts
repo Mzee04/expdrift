@@ -1,14 +1,26 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
-export const DEFAULT_INCLUDE = ["src/**", "app/**", "pages/**", "lib/**", "server/**"];
+/** Every source file by default, so code in components/, services/, packages/ etc. is never missed. */
+export const DEFAULT_INCLUDE = ["**"];
 export const DEFAULT_EXCLUDE = [
   "**/node_modules/**",
   "**/dist/**",
   "**/build/**",
+  "**/vendor/**",
+  "**/coverage/**",
+  "**/.next/**",
+  "**/.venv/**",
+  "**/venv/**",
+  "**/site-packages/**",
+  "**/*.min.js",
   "**/*.test.*",
   "**/*.spec.*",
   "**/__tests__/**",
+  "**/__mocks__/**",
+  "**/test/fixtures/**",
+  "**/tests/fixtures/**",
+  "**/__fixtures__/**",
 ];
 
 const configSchema = z.object({
