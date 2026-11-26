@@ -21,6 +21,24 @@ describe("ED001 conversion event removed or renamed", () => {
   it("is quiet when the event is still sent", () => {
     expect(check(good, { "src/shop.ts": NODE(`// refactor\n${expo}\n${conv()}`) })).toEqual([]);
   });
+  it("flags one call site renamed while another still sends the event", () => {
+    const base = { ...good, "src/two.ts": NODE(conv()) };
+    const f = check(base, { ...good, "src/two.ts": NODE(conv("checkoutCompleted")) });
+    expect(rules(f)).toEqual(["ED001"]);
+    expect(f[0]!.file).toBe("src/two.ts");
+    expect(f[0]!.severity).toBe("error");
+    expect(f[0]!.message).toContain("still sent at");
+    expect(f[0]!.suggestion?.replacement).toContain("'checkout_completed'");
+  });
+  it("flags a new call with a near-match name next to a correct one", () => {
+    const f = check(good, { ...good, "src/new.ts": NODE(conv("Checkout_Completed")) });
+    expect(rules(f)).toEqual(["ED001"]);
+    expect(f[0]!.file).toBe("src/new.ts");
+  });
+  it("does not repeat a near-match call that was already in the base branch", () => {
+    const base = { ...good, "src/two.ts": NODE(conv("checkoutCompleted")) };
+    expect(check(base, { ...base, "src/shop.ts": NODE(`// refactor\n${expo}\n${conv()}`) })).toEqual([]);
+  });
 });
 
 describe("ED002 metric event never sent", () => {
@@ -96,6 +114,21 @@ describe("ED006 missing identifier", () => {
   it("is quiet for a browser module that never identifies (identity set elsewhere)", () => {
     const base = { "src/server.ts": NODE(expo) };
     expect(check(base, { ...base, "src/c.js": BROWSER(`flagsmith.trackEvent('checkout_completed');`) })).toEqual([]);
+  });
+});
+
+describe("ED006 identifier dropped on a shared client", () => {
+  const shared = (body: string) => `import { flagsmith } from "./lib/flagsmith";\n${body}\n`;
+  const base = { ...good, "src/pay.ts": shared(conv()) };
+  it("flags a PR that removes the identifier from a call that had one", () => {
+    const f = check(base, { ...good, "src/pay.ts": shared(`flagsmith.trackEvent('checkout_completed');`) });
+    expect(rules(f)).toEqual(["ED006"]);
+    expect(f[0]!.file).toBe("src/pay.ts");
+    expect(f[0]!.message).toContain("lost its");
+  });
+  it("is quiet for a browser-style call that never had an identifier", () => {
+    const b = { ...good, "src/pay.ts": shared(`flagsmith.trackEvent('checkout_completed');`) };
+    expect(check(b, { ...b, "src/pay.ts": shared(`// tidy\nflagsmith.trackEvent('checkout_completed');`) })).toEqual([]);
   });
 });
 

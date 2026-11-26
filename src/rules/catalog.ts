@@ -23,7 +23,7 @@ export const RULES: Record<RuleId, RuleInfo> = {
     severity: "error",
     why: EVENT_RULE,
     explain:
-      "A running experiment's metric event is sent somewhere in the base branch but nowhere in this PR. If the PR sends a near match (case, _ / - / camelCase, or a small typo), ExpDrift names it and suggests restoring the exact metric event name.",
+      "A running experiment's metric event is sent somewhere in the base branch but nowhere in this PR, or one call site sends a near match while others still send the exact name. For a near match (case, _ / - / camelCase, or a small typo), ExpDrift names it and suggests restoring the exact metric event name.",
     example: "trackEvent('checkout_completed') -> trackEvent('checkoutCompleted')",
   },
   ED002: {
@@ -68,7 +68,7 @@ export const RULES: Record<RuleId, RuleInfo> = {
     severity: "error",
     why: "Exposures without an identity are skipped. The SDKs skip events silently rather than throw.",
     explain:
-      "The PR adds a server-side trackEvent for a metric event without `identifier`, or a browser module that tracks the event before calling identify().",
+      "The PR adds a server-side trackEvent for a metric event without `identifier`, removes the `identifier` from a call that had one in the base branch, or adds a browser module that tracks the event before calling identify().",
     example: "flagsmith.trackEvent('checkout_completed') on the server, with no { identifier }",
   },
   ED007: {

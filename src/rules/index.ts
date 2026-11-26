@@ -66,11 +66,37 @@ export function ed001(ctx: RuleContext): Finding[] {
       if (!m.event) continue;
       const before = tracks(ctx.prev).filter((c) => c.name === m.event);
       const after = tracks(ctx.cur).filter((c) => c.name === m.event);
-      if (!before.length || after.length) continue;
+      if (!before.length && !after.length) continue;
       const near = tracks(ctx.cur)
         .filter((c) => c.name && !known.has(c.name))
         .map((c) => ({ c, kind: nearKind(c.name!, m.event!) }))
         .filter((x): x is { c: CallSite; kind: "fold" | "version" | "edit" } => !!x.kind);
+      if (after.length) {
+        // The event is still sent somewhere, but a call that sends a near match (one call site
+        // renamed, or a new call with a typo) loses the conversions from that code path.
+        for (const { c: n, kind } of near) {
+          const g = grade(kind);
+          out.push(
+            finding(
+              "ED001",
+              {
+                experiment: expRef(e),
+                file: n.file,
+                line: n.line,
+                severity: g.severity,
+                confidence: g.confidence,
+                message:
+                  `This call sends ${code(n.name)}, but metric "${m.name}" only counts ${code(m.event)} (still sent at ${code(`${after[0]!.file}:${after[0]!.line}`)}), so conversions from this call are not recorded.` +
+                  (kind === "version" ? VERSION_NOTE : kind === "edit" ? LIKELY_NOTE : ""),
+                suggestion: g.suggest ? replaceLiteral(n, m.event) : undefined,
+                key: `ED001|${e.id}|${m.event}|${n.name}`,
+              },
+              n,
+            ),
+          );
+        }
+        continue;
+      }
       if (near.length) {
         for (const { c: n, kind } of near) {
           const g = grade(kind);
@@ -334,6 +360,22 @@ export function ed006(ctx: RuleContext): Finding[] {
             c,
           ),
         );
+      } else if (c.sdk === "browser" && !c.hasIdentifier && droppedIdentifier(c, ctx.prev)) {
+        // A shared client imported from a local module looks like a browser call, but the same event
+        // in the same file had an identifier in the base branch, so this PR removed it.
+        out.push(
+          finding(
+            "ED006",
+            {
+              experiment: expRef(e),
+              file: c.file,
+              line: c.line,
+              message: `${code(`${c.method}('${c.name}')`)} lost its ${code("identifier")} in this PR (the base branch passed one in this file), so Flagsmith cannot attribute this conversion.`,
+              key: `ED006|${e.id}|${c.file}|${c.name}|server`,
+            },
+            c,
+          ),
+        );
       } else if ((c.sdk === "browser" || c.sdk === "react") && !c.identifiedBefore) {
         const identifyLater = ctx.cur.calls.some((i) => i.kind === "identify" && i.file === c.file && i.line > c.line);
         if (!identifyLater) continue;
@@ -354,6 +396,11 @@ export function ed006(ctx: RuleContext): Finding[] {
     }
   }
   return out;
+}
+
+/** True when the base branch sent the same event from the same file with an identifier argument. */
+function droppedIdentifier(c: CallSite, prev: ScanResult): boolean {
+  return prev.calls.some((p) => p.kind === "track" && !p.dynamic && p.file === c.file && p.name === c.name && p.method === c.method && p.hasIdentifier);
 }
 
 type Scalar = string | number | boolean;
