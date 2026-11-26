@@ -15,7 +15,7 @@ export async function analyze(opts: AnalyzeOptions): Promise<Report> {
   const config = loadConfig(opts.head);
   const checkedAt = new Date().toISOString();
   let experiments;
-  let warnings: string[] = [];
+  let warnings: string[];
   try {
     const snap = await opts.source.listRunningExperiments();
     experiments = snap.experiments;

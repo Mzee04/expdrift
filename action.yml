@@ -1,0 +1,44 @@
+name: ExpDrift
+description: Flags pull requests that silently break running Flagsmith experiments (event names, identity, variation keys). Read-only; fixes need a human.
+author: Toyyib Olamilekan
+branding:
+  icon: git-pull-request
+  color: purple
+inputs:
+  flagsmith-api-key:
+    description: Flagsmith Organisation (Admin) API key, from a repository secret. Used for GET requests only.
+    required: true
+  flagsmith-environment-key:
+    description: Environment key whose running experiments ExpDrift checks.
+    required: true
+  flagsmith-project-id:
+    description: Flagsmith project id, used to read variations (mv-options) and build dashboard links.
+    required: true
+  flagsmith-api-url:
+    description: Management API base URL. Set this for self-hosted Flagsmith, for example https://flagsmith.example.com
+    default: https://api.flagsmith.com
+  flagsmith-dashboard-url:
+    description: Dashboard base URL for experiment links.
+    default: https://app.flagsmith.com
+  github-token:
+    description: Token used to comment on the PR.
+    default: ${{ github.token }}
+  fail-on:
+    description: "Fail the check on: error | warning | never"
+    default: error
+  fail-on-api-error:
+    description: Fail when Flagsmith cannot be reached. Default false, so an outage never blocks merges.
+    default: "false"
+  source:
+    description: "Where experiments are read from: api (mcp is reserved for a later version)"
+    default: api
+outputs:
+  findings-count:
+    description: Number of findings this PR introduces.
+  errors-count:
+    description: Number of error-severity findings.
+  report-json:
+    description: Machine-readable report.
+runs:
+  using: node24
+  main: dist/index.js

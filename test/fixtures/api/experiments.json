@@ -1,0 +1,54 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "feature": {
+        "id": 2,
+        "name": "checkout_button",
+        "type": "MULTIVARIATE",
+        "initial_value": "Checkout",
+        "multivariate_options": [
+          {
+            "id": 2,
+            "uuid": "efb9806c-c307-4c81-8b22-d7d6a099390a",
+            "type": "unicode",
+            "integer_value": null,
+            "string_value": "Buy now",
+            "boolean_value": null,
+            "default_percentage_allocation": 0.0,
+            "key": "buy_now"
+          }
+        ]
+      },
+      "name": "Checkout button test",
+      "hypothesis": "A 'Buy now' button lifts completed checkouts",
+      "status": "running",
+      "metrics": [
+        {
+          "id": 1,
+          "metric": 2,
+          "metric_name": "Checkout completed",
+          "aggregation": "occurrence",
+          "direction": "up",
+          "expected_direction": "increase",
+          "created_at": "2026-11-26T08:47:08.755507Z"
+        }
+      ],
+      "created_at": "2026-11-26T08:47:08.754611Z",
+      "updated_at": "2026-11-26T08:47:08.849171Z",
+      "started_at": "2026-11-26T08:47:08.848195Z",
+      "ended_at": null,
+      "rollout_decision": null,
+      "rollout_variant": null
+    }
+  ],
+  "status_counts": {
+    "created": 0,
+    "running": 1,
+    "paused": 0,
+    "completed": 0
+  }
+}

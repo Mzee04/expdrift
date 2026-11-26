@@ -54,8 +54,14 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
     }
     out.push("");
     const fixes = fs.filter((f) => f.suggestion && !opts.inlineSuggestions?.has(`${f.suggestion.file}:${f.suggestion.line}`));
+    const byLine = new Map<string, Finding[]>();
     for (const f of fixes) {
-      out.push(`<details><summary>Suggested fix for ${f.rule} at ${f.suggestion!.file}:${f.suggestion!.line}</summary>`, "", unifiedDiff(f.suggestion!), "", "</details>", "");
+      const k = `${f.suggestion!.file}:${f.suggestion!.line}`;
+      byLine.set(k, [...(byLine.get(k) ?? []), f]);
+    }
+    for (const [where, group] of byLine) {
+      const rules = [...new Set(group.map((g) => g.rule))].join(" + ");
+      out.push(`<details><summary>Suggested fix for ${rules} at ${where}</summary>`, "", unifiedDiff(group[0]!.suggestion!), "", "</details>", "");
     }
   }
   if (r.unverifiable.length) {
