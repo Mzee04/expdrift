@@ -1,0 +1,44 @@
+# Run against commit 2ea0ca8 with the new tests copied in (two missing exports stubbed with the old behaviour: a plain writeFileSync, an empty FixBranchConflictError class). 39 of the 45 second-round tests fail there; the 6 that pass are no-regression guards (clean repo stays clean, demo fixes stay automatic, default fork policy, local http allowed, outage stays incomplete, same-function ED005 fix). The two edited older tests also fail there, as intended: #10 now requires force: false, and #2a now expects coverage gaps as incomplete reasons.
+⎯⎯⎯⎯⎯⎯ Failed Tests 41 ⎯⎯⎯⎯⎯⎯⎯
+#2a fail-open defaults > reports when a running experiment's flag and event appear in no scanned file (as incomplete reasons since R2-3)
+#10 a second /expdrift apply reuses the branch and PR; errors reply with a comment > existing branch (still at the PR head): fast-forwards it, never forced, and reuses the open fix PR instead of crashing at createRef
+R2-1 /expdrift apply never force-pushes over human commits > existing fix branch whose tip is a human commit: refuses, never calls updateRef
+R2-1 /expdrift apply never force-pushes over human commits > existing fix branch with an ExpDrift commit plus a human commit on top: refuses
+R2-1 /expdrift apply never force-pushes over human commits > tip is ExpDrift's own commit on the same head: fast-forwards on top of it, never force
+R2-1 /expdrift apply never force-pushes over human commits > a human push between the check and the update makes the non-forced update fail: refused, not overwritten
+R2-1 /expdrift apply never force-pushes over human commits > the Action turns a refused branch update into a PR reply and pushes nothing
+R2-A apply re-reads the PR head after creating the branch, before opening the PR > head moves after the branch is created: no PR is opened, the reply says so
+R2-A apply re-reads the PR head after creating the branch, before opening the PR > octokitApi calls beforeOpen after the ref is written and before pulls.create
+R2-2 / R2-C likely edits never ride along in an auto-applied patch > mergeSuggestions keeps the certain patch free of the likely edit
+R2-2 / R2-C likely edits never ride along in an auto-applied patch > applySuggestions on merged findings applies only the certain edit
+R2-2 / R2-C likely edits never ride along in an auto-applied patch > manual-only suggestions (suggestion.manual) are never auto-applied either
+R2-2 / R2-C likely edits never ride along in an auto-applied patch > applyFixes hands only certain, auto suggestions to applySuggestions
+R2-3 coverage is judged per experiment, and gaps make the result incomplete > an unrelated dynamic call no longer hides that an experiment is not covered
+R2-P2 unreadable files are reported as a coverage limitation > a listed source file that can't be read is named in the report
+R2-4 verify.sh fails when a variant is never served or evaluation errors, and cleans up > exits nonzero when buy_now is never served
+R2-4 verify.sh fails when a variant is never served or evaluation errors, and cleans up > exits nonzero when flagsmith evaluate fails
+R2-4 verify.sh fails when a variant is never served or evaluation errors, and cleans up > exits 0 when control and every key are served, and leaves no temp file
+R2-5 ED005 auto-fix only when exposure and conversion share one function scope > different files with the same root name: diagnostic only
+R2-5 ED005 auto-fix only when exposure and conversion share one function scope > same file, different functions with a parameter of the same name: diagnostic only
+R2-5 ED005 auto-fix only when exposure and conversion share one function scope > two private helpers both called only from one scope with the same variable: the fix is offered (the demo's shape)
+R2-5 ED005 auto-fix only when exposure and conversion share one function scope > Python: same def gets a fix, different defs do not
+R2-6 ED007 suggests a key only when the match is close and unambiguous > an unrelated literal gets no suggestion
+R2-6 ED007 suggests a key only when the match is close and unambiguous > a small typo is suggested as manual-only
+R2-6 ED007 suggests a key only when the match is close and unambiguous > two equally close keys: no suggestion
+R2-7 optional fail-closed policy for fork PRs > fork-pr-policy: fail makes an unverified fork PR fail the check
+R2-7 optional fail-closed policy for fork PRs > an invalid value is a config error
+R2-8 the client never follows redirects and refuses plain http to remote hosts > passes redirect: manual and treats a 3xx as misconfiguration
+R2-8 the client never follows redirects and refuses plain http to remote hosts > refuses http:// to a remote host before sending anything
+R2-9 auth/config errors on metric and variation reads fail the check > a 403 on a metric read is a misconfiguration, not an incomplete pass
+R2-9 auth/config errors on metric and variation reads fail the check > a 404 on the variations read (wrong project id) is a misconfiguration
+R2-B hitting the request cap fails the check by default > cap hit while reading variations: exit 3 even without strict mode
+R2-B hitting the request cap fails the check by default > cap hit on the experiment list itself: exit 3 even without strict mode
+R2-10 CLI snapshot and fix honour incomplete results > snapshot --fail-on-api-error exits 3 on an incomplete snapshot
+R2-10 CLI snapshot and fix honour incomplete results > snapshot: an outage exits 3, a misconfiguration exits 2
+R2-10 CLI snapshot and fix honour incomplete results > fix --yes refuses to write when the result is incomplete, and exits 3
+R2-10 CLI snapshot and fix honour incomplete results > /expdrift apply refuses on an incomplete result
+R2-P2 local fixes re-check the file right before writing > refuses a path that became a symlink, a path outside the root, and a file that changed
+R2-P2 inline suggestions dedupe only against ExpDrift's own review comments > a human comment carrying the marker does not suppress the suggestion
+R2-D unsupported glob syntax in .expdrift.yml is reported > [abc] and extglob patterns produce a warning naming the pattern
+R2-D unsupported glob syntax in .expdrift.yml is reported > supported syntax (**, *, ?, {a,b}) produces no warning
+      Tests  41 failed | 63 passed (104)

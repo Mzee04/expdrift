@@ -114,22 +114,25 @@ The full example, including the `/expdrift apply` job, is in [`examples/workflow
 | `flagsmith-dashboard-url` | `https://app.flagsmith.com` | For experiment links in the comment. |
 | `github-token` | `${{ github.token }}` | To comment on the PR. |
 | `fail-on` | `error` | `error`, `warning` or `never`. Any other value fails the step with a config error (exit 2) instead of silently using a default. |
-| `fail-on-api-error` | `false` | Strict mode. By default a Flagsmith outage (5xx, timeout, network) passes with a warning and an incomplete result passes with its reasons listed, so neither blocks merges. Set `true` to fail on both. Misconfiguration (401, 403, 404) always fails. |
+| `fail-on-api-error` | `false` | Strict mode. By default a Flagsmith outage (5xx, timeout, network) passes with a warning and an incomplete result passes with its reasons listed, so neither blocks merges. Set `true` to fail on both. Misconfiguration (401, 403, 404 on any read, including metrics and variations; a redirect; `http://` to a remote host) always fails, and so does hitting the per-run request cap (exit 3), because then part of the experiments were never read. |
+| `fork-pr-policy` | `skip` | `skip`: a fork PR (no secrets) passes neutrally with `status=skipped`. `fail`: fail-closed, the step fails (exit 3) so an unverified fork PR can't merge on a green check. Any other value is a config error. |
+| `allow-insecure-http` | `false` | Allow a plain `http://` API URL on a non-local host. Off by default because the key would travel unencrypted; `localhost`, `127.x`, `::1`, `host.docker.internal` and single-label Docker service names (`http://flagsmith:8000`) are always allowed. |
 | `source` | `api` | `mcp` is reserved for a later version. |
 
 Outputs: `findings-count`, `errors-count`, `report-json`, `status` (`clean`, `drift`, `incomplete`, `unavailable` or `skipped`) and `suppressed-count` (findings hidden by `ignore:` in the base branch's `.expdrift.yml`).
 
-**Result states.** `clean`: no new drift. `drift`: new findings. `incomplete`: ExpDrift could not read everything it needed (a variation list failed, a metric failed or has an unknown definition, or the request cap was hit), so a clean result is not a guarantee; the reasons are listed in the comment. `unavailable`: Flagsmith could not be reached. `skipped`: a fork PR without secrets, nothing was verified.
+**Result states.** `clean`: no new drift. `drift`: new findings. `incomplete`: ExpDrift could not check everything it needed (a variation list or metric read failed in an outage, a metric has an unknown definition, a source file could not be read, the request cap was hit, or a running experiment's flag or metric event appears in no scanned file), so a clean result is not a guarantee; the reasons are listed in the comment. Coverage is judged per experiment: a call with an unresolvable name elsewhere no longer hides a gap. If the environment runs experiments that live in another repo, those show up as coverage gaps; strict mode fails on them. `unavailable`: Flagsmith could not be reached. `skipped`: a fork PR without secrets, nothing was verified.
 
-**`/expdrift apply`** needs `contents: write`, so it lives in a separate job. In order, ExpDrift: checks the commenter's permission through `repos.getCollaboratorPermissionLevel` (admin, maintain or write; not `author_association`) before reading anything else; refuses fork PRs; re-runs the check bound to the PR's current head SHA; keeps only `certain` fixes ("likely" ones are never auto-applied); reads the files at that SHA; checks the head has not moved (if it has, it stops and asks for a new `/expdrift apply`); then creates the branch `expdrift/fix-pr-<n>-<sha>` and a separate PR that targets the PR's own branch, keeping each file's mode. Running it again for the same head reuses that branch and its open PR. Any error is posted back as a reply. It never pushes to the PR branch.
+**`/expdrift apply`** needs `contents: write`, so it lives in a separate job. In order, ExpDrift: checks the commenter's permission through `repos.getCollaboratorPermissionLevel` (admin, maintain or write; not `author_association`) before reading anything else; refuses fork PRs; re-runs the check bound to the PR's current head SHA; refuses if that check is incomplete or unavailable; keeps only `certain` fixes ("likely" and review-only suggestions are never auto-applied, and are never merged into an automatic patch); reads the files at that SHA; checks the head has not moved (if it has, it stops and asks for a new `/expdrift apply`); then creates the branch `expdrift/fix-pr-<n>-<sha>` (each commit carries an `ExpDrift-Fix: <branch>` trailer), re-reads the head once more, and only then opens a separate PR that targets the PR's own branch, keeping each file's mode. Running it again for the same head reuses that branch and its open PR, but only if the branch holds nothing except ExpDrift's own commit; the update is a fast-forward, never a force push, so if anyone pushed to the fix branch ExpDrift refuses and replies instead of overwriting their work. Any error is posted back as a reply. It never pushes to the PR branch.
 
-**Fork PRs:** `pull_request` runs from forks get a read-only token and no secrets, so ExpDrift does not check them: it exits 0 (neutral), sets `status=skipped` and writes a "skipped (unverified)" job summary. A passing ExpDrift step on a fork PR therefore means "not checked", not "clean"; review experiment code in fork PRs by hand or run `expdrift check` locally.
+**Fork PRs:** `pull_request` runs from forks get a read-only token and no secrets, so ExpDrift does not check them. With the default `fork-pr-policy: skip` it exits 0 (neutral), sets `status=skipped` and writes a "skipped (unverified)" job summary: a green ExpDrift step on a fork PR means the workflow succeeded, **not** that the PR was verified. Read the `status` output (`skipped`), not the check colour. Set `fork-pr-policy: fail` to fail closed instead (exit 3), then review experiment code in fork PRs by hand or run `expdrift check` locally before merging.
 
 **Security.**
 - Pin the action to a full commit SHA (`Mzee04/expdrift@<sha>`), not a tag or branch, so the code that receives your Flagsmith key cannot change under you.
 - Never run `uses: ./` (the action code from the PR itself) in a workflow that has secrets, and don't switch to `pull_request_target` with a checkout of the PR's code: both run untrusted code with your secrets.
 - `.expdrift.yml` is read from the PR's **base** branch, so a PR cannot silence ExpDrift by adding `ignore:` rules; a PR that changes the file gets a warning and its changes apply only after merge.
-- The Flagsmith key is only sent to the configured API origin (pagination links to other hosts are refused), every request times out after 15 seconds, and text from the PR or from Flagsmith is escaped before it goes into a comment.
+- The Flagsmith key is only sent to the configured API origin (pagination links to other hosts are refused, and redirects are never followed: a 3xx fails as misconfiguration), only over `https://` unless the host is local or a Docker service (or you set `allow-insecure-http`), every request times out after 15 seconds, and text from the PR or from Flagsmith is escaped before it goes into a comment.
+- Inline suggestions and the sticky comment are only deduplicated against ExpDrift's own comments, so pasting ExpDrift's hidden markers into a comment can't suppress a suggestion or hijack the report.
 
 ### 4. The CLI
 
@@ -143,13 +146,13 @@ npx expdrift explain ED005
 
 (Until ExpDrift is published to npm, use `node dist/cli.js` instead of `npx expdrift`.)
 
-Environment: `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID`, `FLAGSMITH_API_URL`, `FLAGSMITH_DASHBOARD_URL` (see [`.env.example`](.env.example)). Exit codes: 0 pass, 1 findings at or above `--fail-on`, 2 config error or Flagsmith misconfiguration (401, 403, 404, wrong environment), 3 with `--fail-on-api-error` only: Flagsmith unreachable or the result incomplete. With no `--head`, the working tree is checked, so uncommitted edits count.
+Environment: `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID`, `FLAGSMITH_API_URL`, `FLAGSMITH_DASHBOARD_URL` (see [`.env.example`](.env.example)). `FLAGSMITH_ALLOW_INSECURE_HTTP=true` is the CLI form of `allow-insecure-http`. Exit codes: 0 pass, 1 findings at or above `--fail-on`, 2 config error or Flagsmith misconfiguration (401, 403, 404, a redirect, `http://` to a remote host, wrong environment), 3 the request cap was hit (always), or with `--fail-on-api-error`: Flagsmith unreachable or the result incomplete. `snapshot` uses the same codes. `fix --yes` refuses to write anything when the result is incomplete or unavailable (exit 3), and right before writing it re-checks each file is still a regular file inside the directory (not a symlink) with the content it read. With no `--head`, the working tree is checked, so uncommitted edits count.
 
 ### 5. Agent Skill: `expdrift-fix` (Track 4)
 
 [`skills/expdrift-fix/SKILL.md`](skills/expdrift-fix/SKILL.md) takes a coding agent through the whole repair job with the **Flagsmith CLI**: scope the PR with `git diff | grep`, read the running experiments with `flagsmith api ... --jq` and `flagsmith feature variant list --jq`, run ExpDrift (`--format brief`), propose the diff, **stop for human approval**, apply it on a new branch, run tests, commit, draft the `gh pr create --draft` command, then verify with the CLI that Flagsmith is unchanged (`flagsmith evaluate` shows the served variants) and the re-check is clean. Flagsmith stays read-only throughout; the skill lists the CLI write commands it must never run.
 
-Tested end to end against both Flagsmith Cloud and the self-hosted Flagsmith above: the whole job cost **about 2,220 tokens** on each (SKILL.md 1,355 + every command and output 865 on Cloud, 863 self-hosted, `o200k_base`). See [`docs/evidence/skill-token-count.md`](docs/evidence/skill-token-count.md), [`skill-demo-run-cloud.txt`](docs/evidence/skill-demo-run-cloud.txt) and [`skill-demo-run.txt`](docs/evidence/skill-demo-run.txt).
+Tested end to end against both Flagsmith Cloud and the self-hosted Flagsmith above: the whole job cost **about 2,230 tokens** on each (SKILL.md 1,368 + every command and output 865 on Cloud, 863 self-hosted, `o200k_base`). See [`docs/evidence/skill-token-count.md`](docs/evidence/skill-token-count.md), [`skill-demo-run-cloud.txt`](docs/evidence/skill-demo-run-cloud.txt) and [`skill-demo-run.txt`](docs/evidence/skill-demo-run.txt).
 
 ## Repo config: `.expdrift.yml` (optional)
 
@@ -165,7 +168,9 @@ ignore:
     reason: admin pages are excluded from the checkout experiment
 ```
 
-ExpDrift reads this file from the PR's **base** branch, never from the PR head, so a PR can't ignore its own findings. The comment says how many findings were suppressed by `ignore:` rules. If a running experiment's flag or metric event appears in no scanned file (for example because `include` misses the folder), ExpDrift warns instead of reporting a silent pass.
+ExpDrift reads this file from the PR's **base** branch, never from the PR head, so a PR can't ignore its own findings. The comment says how many findings were suppressed by `ignore:` rules. If a running experiment's flag or metric event appears in no scanned file (for example because `include` misses the folder), the result is `incomplete` instead of a silent pass. Source files that can't be read, and symlinks pointing outside the repo, are listed too.
+
+**Glob syntax** for `include`, `exclude` and `ignore[].file`: `**` (any number of directories), `*` (anything except `/`), `?` (one character except `/`) and `{a,b}` (one level, no nesting). Not supported: character classes (`[abc]`), extglobs (`!(x)`, `@(a|b)`, `+(x)`), leading-`!` negation (use `exclude`) and nested braces. Unsupported syntax is matched literally, so ExpDrift lists each such pattern as a warning in the report.
 
 Constants are resolved across files for `export const X = "..."`, `export const M = { k: "..." } as const`, `export { X as Y }`, `export default { k: "..." }`, `module.exports = { k: "..." }` and `exports.k = "..."`. Re-exports from another module (`export * from`, `export { X } from "./other"`) and values computed at runtime are not followed; calls using them are listed as unverifiable.
 
@@ -217,7 +222,7 @@ Use a dedicated Organisation API key. Flagsmith Organisation API keys are admin 
 | Developer tools | Static analysis for TS/JS/React/Python call sites, wrapper aliases, base-vs-head diffing, suggested fixes. |
 | Easy for others to reuse | `npm run selfhosted:up` gives anyone a running experiment in one command; the seed script and demo shop are reusable for any Flagsmith Experimentation tooling. |
 
-**Track 4: Flagsmith Agent Skills**: see the skill section above (whole job, about 2,220 tokens on Cloud and self-hosted, CLI chained with git, grep, gh and `--jq`, read-only Flagsmith with an approval gate).
+**Track 4: Flagsmith Agent Skills**: see the skill section above (whole job, about 2,230 tokens on Cloud and self-hosted, CLI chained with git, grep, gh and `--jq`, read-only Flagsmith with an approval gate).
 
 ## Prior art and how ExpDrift differs
 
@@ -231,7 +236,9 @@ Use a dedicated Organisation API key. Flagsmith Organisation API keys are admin 
 
 - Static analysis can't see names built only at runtime; those are listed as unverifiable.
 - Identity resolution follows simple same-file aliases (`const id = user.id`). Values passed through function parameters are compared by name and reported as "likely".
-- Python support is a best-effort scanner, not a parser: comments and string contents are masked before matching, so commented-out or quoted calls are ignored, but unusual syntax can still be missed.
+- ED005 offers an automatic identity fix only when the exposure and the conversion provably see the same variable: same function, or two module-private functions of one file that are only ever called, from one scope, with the same variable. Otherwise the finding is reported with no automatic fix.
+- ED007 applies a suggested key automatically only when it differs from the literal by case or separators (`buynow` → `buy_now`). A small typo gets a review-only suggestion that `/expdrift apply` never applies; an unrelated literal, or one equally close to two keys, gets none.
+- Python support is a best-effort scanner, not a parser: comments and string contents are masked before matching, so commented-out or quoted calls are ignored, but unusual syntax can still be missed. It finds `get_experiment_flag`, `track_event` and `track_exposure_event` with a string-literal (or module-level string constant) first argument and an `identifier=` keyword (or a second positional argument for `get_experiment_flag`). It does not follow imports between Python files, wrapper aliases from `.expdrift.yml`, f-string names (listed as unverifiable) or an identifier passed through `**kwargs`; comparisons are only found for `flag.value`/`flag.variant` against a string literal with `==`/`!=`; function scope for ED005 is judged by `def` indentation.
 - The directory scanner does not follow symlinked directories, or symlinked files that point outside the repo.
 - Flagsmith Experimentation is in beta; its API shapes may change. ExpDrift parses defensively and warns instead of crashing.
 - The `mcp` source is not implemented yet.

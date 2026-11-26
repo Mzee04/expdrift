@@ -13,7 +13,7 @@ ExpDrift reads the live running experiments from Flagsmith (flags, variation key
 
 Nothing changes without a human. Fixes are GitHub suggestion blocks, or a maintainer with write access replies /expdrift apply and ExpDrift opens a separate fix PR. ExpDrift never writes to Flagsmith.
 
-It ships as a GitHub Action, a CLI, and an Agent Skill (expdrift-fix) that walks a coding agent through the whole repair with the Flagsmith CLI: scope with git and grep, read experiments with flagsmith api and --jq, detect, propose, stop for approval, fix on a branch, draft the PR, and verify through the CLI that Flagsmith didn't change. The whole job takes about 2,220 tokens.
+It ships as a GitHub Action, a CLI, and an Agent Skill (expdrift-fix) that walks a coding agent through the whole repair with the Flagsmith CLI: scope with git and grep, read experiments with flagsmith api and --jq, detect, propose, stop for approval, fix on a branch, draft the PR, and verify through the CLI that Flagsmith didn't change. The whole job takes about 2,230 tokens.
 
 It runs on open-source Flagsmith: npm run selfhosted:up starts Flagsmith's official docker-compose and seeds a running experiment, so anyone can try it in one command. Tested end to end against self-hosted Flagsmith v2.295 and live on Flagsmith Cloud.
 

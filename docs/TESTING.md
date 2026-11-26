@@ -5,17 +5,17 @@ Run on 26 Nov 2026 on Linux, Node 24.22.1.
 | Command | Result |
 | --- | --- |
 | `npm run lint` (eslint + `tsc --noEmit`, strict) and `npm run typecheck` | pass, 0 problems |
-| `npm test` (vitest, offline, no keys) | 7 files, 123 tests, all pass (after the review fixes; 61 before) |
+| `npm test` (vitest, offline, no keys) | 7 files, 168 tests, all pass (123 after the first review round, 61 before it) |
 | `.github/workflows/ci.yml` | runs the same lint, typecheck, test and build on every push and PR, then fails if `git diff --exit-code dist` shows `dist/` out of date |
 | `npm run build` (esbuild) | `dist/index.js` (Action, `runs.using: node24`) and `dist/cli.js` |
 | `npm run check:demo` (bad demo PR, recorded snapshot) | 3 findings (ED001, ED005, ED007), exit 1 |
-| CLI on `examples/demo-pr/good` | no drift, exit 0 |
+| CLI on `examples/demo-pr/good` | no drift, exit 0, also exit 0 with `--fail-on-api-error` (no coverage gaps) |
 | `npm run selfhosted:up` from an empty Docker volume | official Flagsmith docker-compose (v2.295) up, demo experiment seeded and running |
 | `npm run selfhosted:e2e` | live GET reads from self-hosted Flagsmith; bad PR exit 1 with the same 3 findings, good PR exit 0: [log](evidence/selfhosted-e2e.txt) |
 | `selfhosted/traffic.sh` good then bad | Flagsmith stored 60 exposures + 20 `checkout_completed` (good), then the bad app sent `checkoutCompleted` keyed by email: [log](evidence/selfhosted-events.txt) |
 | `npm run cloud:e2e` against Flagsmith Cloud (re-run after the review fixes: PASS) (project with the same demo experiment) | live GET reads from `api.flagsmith.com`; bad PR exit 1 with ED001, ED005, ED007, good PR exit 0: [log](evidence/cloud-e2e.txt) |
 | `cloud/traffic.sh` good then bad against Cloud | Cloud's managed warehouse received 80 events (60 exposures, 10 `checkout_completed`, 10 `checkoutCompleted`), 3 unique names: [log](evidence/cloud-e2e.txt) |
-| `skills/expdrift-fix` replayed end to end with Flagsmith CLI v2.0.0, on Cloud and on self-hosted | 3 findings → approval → 2 fixes on a new branch → commit → draft PR command → verify: Flagsmith unchanged, served `control buy_now`, `0E 0W`. About 2,220 tokens on each: [Cloud run](evidence/skill-demo-run-cloud.txt), [self-hosted run](evidence/skill-demo-run.txt), [count](evidence/skill-token-count.md) |
+| `skills/expdrift-fix` replayed end to end with Flagsmith CLI v2.0.0, on Cloud and on self-hosted | 3 findings → approval → 2 fixes on a new branch → commit → draft PR command → verify: Flagsmith unchanged, served `control buy_now`, `0E 0W`. About 2,230 tokens on each: [Cloud run](evidence/skill-demo-run-cloud.txt), [self-hosted run](evidence/skill-demo-run.txt), [count](evidence/skill-token-count.md) |
 | `git grep -nE "ser\.[A-Za-z0-9]{10,}\|Api-Key [A-Za-z0-9.]{10,}" -- ':!dist'` | nothing found (the bundled TypeScript compiler in `dist/` matches the loose pattern on unrelated identifiers, so dist was also checked for the real sandbox key values: none) |
 
 Test coverage by area:
@@ -35,3 +35,27 @@ Every confirmed issue from the code reviews has a regression test in `test/revie
 
 `skills/expdrift-fix/scripts/verify.sh` does not create identities: Flagsmith CLI v2 evaluates transiently unless `--persist` is passed, and after the runs neither Flagsmith Cloud's edge identities nor self-hosted identities contained any `expdrift-verify-*` identity ([evidence](evidence/verify-identities.txt)).
 
+
+## Second review round (26 Nov 2026)
+
+A follow-up review of commit `2ea0ca8` (ChatGPT) and a DeepSeek review. Every issue was reproduced first: the new tests (section `R2-` in `test/review-fixes.test.ts`, 45 tests) were run against `2ea0ca8` and 39 failed there; the other 6 are guards that must pass before and after ([list](evidence/review2-prefix-failures.txt)). All pass now.
+
+| Issue | Fix |
+| --- | --- |
+| `/expdrift apply` force-updated an existing fix branch | Commits carry an `ExpDrift-Fix: <branch>` trailer. An existing branch is only moved if its tip is ExpDrift's own commit on the same head, and then by a fast-forward (`force: false`), so a push in between is rejected by GitHub. Human commits: refuse and reply. |
+| apply race after the branch is created (DeepSeek) | The head is re-read after the branch is written and before the PR is opened; if it moved, no PR is opened. |
+| `mergeSuggestions` could fold a likely edit into a certain patch; apply passed likely findings on (DeepSeek) | Automatic and manual-only suggestions are merged separately; `applyFixes` passes only certain, automatic suggestions. |
+| One dynamic call anywhere switched off coverage checks | Coverage is judged per running experiment; each gap is an incomplete reason, so strict mode fails. Unreadable source files and symlinks pointing outside the repo are reported too. |
+| `verify.sh` exited 0 when a variant was never served or evaluation failed, and left its temp file | Exits 3 in both cases; `trap` removes the snapshot. |
+| ED005 auto-fix across files or functions | Automatic only in the same function, or in two private helpers of one file only ever called from one scope with the same variable (the demo's shape). Otherwise no automatic fix. |
+| ED007 always suggested the closest key | Case/separator-only differences: automatic. A unique typo within 2 edits: review-only (`suggestion.manual`, never applied). Anything else or a tie: no suggestion. |
+| Fork PRs always passed | New `fork-pr-policy: fail` input (fail-closed, exit 3). README explains that a green step on a fork PR means "workflow succeeded", not "verified". |
+| Redirects and plain http | `redirect: "manual"`; a 3xx is a misconfiguration. `http://` only for local and Docker hosts unless `allow-insecure-http`. |
+| 401/403/404 on metric or variation reads became "incomplete" | They are misconfiguration and fail the check; outages there still make the result incomplete. |
+| Request cap (DeepSeek) | Hitting it always fails the check (exit 3), even without strict mode. |
+| CLI `snapshot`/`fix` ignored incomplete results | `snapshot` exits 3 on an outage or cap (2 on misconfiguration, 3 on incomplete with `--fail-on-api-error`); `fix --yes` refuses to write on an incomplete result; `/expdrift apply` refuses too. |
+| Local fixes written without a last check | `writeFixSafely`: inside the root, not a symlink (`O_NOFOLLOW`), content unchanged since it was read. |
+| Inline suggestions deduplicated against anyone's comment | Only ExpDrift's own review comments count. |
+| Unsupported glob syntax silently matched literally (DeepSeek) | Documented; `[abc]`, extglobs, leading `!` and nested braces are listed as warnings in the report. Python scanner limits documented. |
+
+Live runs after the fixes, with `dist/` rebuilt: self-hosted e2e PASS and Cloud e2e PASS (Development environment), same 3 findings on the bad PR and exit 0 on the good PR, also exit 0 on the good PR with `--fail-on-api-error` ([log](evidence/review2-e2e.txt)). `verify.sh` against live self-hosted Flagsmith with the real Flagsmith CLI: `flagsmith: unchanged`, `served checkout_button: control buy_now`, `0E 0W 1exp`, exit 0, no temp files left.

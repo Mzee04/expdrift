@@ -1,0 +1,43 @@
+# Second review round: live runs, 26 Nov 2026 13:00 WAT, dist built from the fixed source
+
+$ npm run selfhosted:e2e
+== Live experiments read from self-hosted Flagsmith (GET only) ==
+Wrote 1 running experiments to selfhosted/.state/live-snapshot.json
+- Checkout button test: flag checkout_button, variations buy_now, metric events checkout_completed, status running
+
+== Bad PR (examples/demo-pr/bad) ==
+server/index.js:27  error  ED001  Event `checkout_completed` was renamed to `checkoutCompleted`. Metric "Checkout completed" only counts `checkout_completed`, so conversions for this experiment stop being recorded.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:27  error  ED005  Conversion `checkoutCompleted` is sent with identity `user.email`, but exposures for `checkout_button` use `user.id` (`server/index.js:21`). Flagsmith joins them per identity, so these conversions will not be attributed.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:22  error  ED007  `variant === "buynow"` matches no variation key of `checkout_button` (valid: `"control"`, `"buy_now"`). This branch never runs.
+    fix: const primary = flag.variant === "buy_now";
+3 errors, 0 warnings, 0 findings suppressed by config
+exit code: 1
+
+== Good PR (examples/demo-pr/good) ==
+ExpDrift: no experiment drift (1 running experiment checked)
+0 errors, 0 warnings, 0 findings suppressed by config
+exit code: 0
+SELF-HOSTED E2E: PASS
+
+$ bash cloud/e2e.sh <cloud env file, Development environment>
+== Live experiments read from Flagsmith Cloud (GET only) ==
+Wrote 1 running experiments to <tmp>/live-snapshot.json
+- Checkout button test (id 585): flag checkout_button (id 305191), variations buy_now, metric events checkout_completed, status running
+
+== Bad PR (examples/demo-pr/bad) ==
+server/index.js:27  error  ED001  Event `checkout_completed` was renamed to `checkoutCompleted`. Metric "Checkout completed" only counts `checkout_completed`, so conversions for this experiment stop being recorded.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:27  error  ED005  Conversion `checkoutCompleted` is sent with identity `user.email`, but exposures for `checkout_button` use `user.id` (`server/index.js:21`). Flagsmith joins them per identity, so these conversions will not be attributed.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:22  error  ED007  `variant === "buynow"` matches no variation key of `checkout_button` (valid: `"control"`, `"buy_now"`). This branch never runs.
+    fix: const primary = flag.variant === "buy_now";
+3 errors, 0 warnings, 0 findings suppressed by config
+exit code: 1
+
+== Good PR (examples/demo-pr/good) ==
+ExpDrift: no experiment drift (1 running experiment checked)
+0 errors, 0 warnings, 0 findings suppressed by config
+exit code: 0
+CLOUD E2E: PASS
