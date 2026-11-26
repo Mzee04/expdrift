@@ -17,7 +17,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && tsc --noEmit",
-    "check:demo": "node dist/cli.js check --base-dir examples/demo-pr/base --head-dir examples/demo-pr/head --offline test/fixtures/flagsmith-snapshot.json",
+    "check:demo": "node dist/cli.js check --base-dir examples/demo-shop --head-dir examples/demo-pr/bad --offline test/fixtures/flagsmith-snapshot.json",
     "selfhosted:up": "bash selfhosted/up.sh",
     "selfhosted:seed": "node selfhosted/seed.ts",
     "selfhosted:e2e": "bash selfhosted/e2e.sh",

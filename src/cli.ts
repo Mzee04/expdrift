@@ -4,11 +4,11 @@ import { analyze, exitCodeFor } from "./engine.ts";
 import { loadEnvFile, scrub } from "./env.ts";
 import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
 import { OfflineSource } from "./flagsmith/offline.ts";
-import type { ExperimentSource } from "./flagsmith/source.ts";
+import { FlagsmithApiError, type ExperimentSource } from "./flagsmith/source.ts";
 import { renderJson } from "./report/json.ts";
 import { renderMarkdown } from "./report/markdown.ts";
 import { applySuggestions } from "./report/suggestions.ts";
-import { renderText } from "./report/text.ts";
+import { renderBrief, renderText } from "./report/text.ts";
 import { RULES } from "./rules/catalog.ts";
 import { DirTree, GitTree, type FileTree } from "./tree.ts";
 import type { RuleId } from "./types.ts";
@@ -18,7 +18,7 @@ const HELP = `expdrift: catch PRs that silently break running Flagsmith experime
 Usage:
   expdrift check [--base <ref>] [--head <ref>] [--base-dir <dir>] [--head-dir <dir>]
                  [--env-file .env] [--offline snapshot.json] [--api-url <url>]
-                 [--format text|markdown|json] [--fail-on error|warning|never]
+                 [--format text|brief|markdown|json] [--fail-on error|warning|never]
                  [--fail-on-api-error] [--output <file>]
   expdrift snapshot [--env-file .env] [--api-url <url>] [--output snapshot.json]
   expdrift fix [check options] [--yes]     apply suggested fixes to the working tree (dry run without --yes)
@@ -123,7 +123,8 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         try {
           report = await analyze({ source, base, head, failOnApiError: !!flags["fail-on-api-error"] });
         } catch (err) {
-          io.err(scrub(`Flagsmith unreachable: ${(err as Error).message}`, [env.FLAGSMITH_API_KEY]));
+          if (!(err instanceof FlagsmithApiError)) throw err;
+          io.err(scrub(`Flagsmith unreachable: ${err.message}`, [env.FLAGSMITH_API_KEY]));
           return 3;
         }
         if (cmd === "fix") {
@@ -144,7 +145,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           return 0;
         }
         const format = str(flags, "format") ?? "text";
-        const rendered = scrub(format === "json" ? renderJson(report) : format === "markdown" ? renderMarkdown(report) : renderText(report), [env.FLAGSMITH_API_KEY]);
+        const rendered = scrub(format === "json" ? renderJson(report) : format === "markdown" ? renderMarkdown(report) : format === "brief" ? renderBrief(report) : renderText(report), [env.FLAGSMITH_API_KEY]);
         const output = str(flags, "output");
         if (output) writeFileSync(output, rendered + "\n");
         io.out(rendered);

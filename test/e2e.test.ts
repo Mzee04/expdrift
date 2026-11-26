@@ -75,6 +75,14 @@ describe("demo-shop end to end (offline snapshot)", () => {
     expect(r).toBe(2);
   });
 
+  it("brief format is one line per finding plus a summary", async () => {
+    const r = await cli(["check", "--base-dir", shop, "--head-dir", join(root, "examples/demo-pr/bad"), "--offline", snap, "--format", "brief"]);
+    const lines = r.out.split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/^ED001 E server\/index.js:27 \| fix: /);
+    expect(lines.at(-1)).toBe("3E 0W 1exp");
+  });
+
   it("explain prints the rule and the Flagsmith quote", async () => {
     const r = await cli(["explain", "ed001"]);
     expect(r.out).toContain("silently ignored");
