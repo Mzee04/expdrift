@@ -10,12 +10,12 @@ export function renderText(r: Report): string {
   for (const w of r.warnings) out.push(`warning: ${w}`);
   for (const w of r.incompleteReasons) out.push(`incomplete: ${w}`);
   if (r.status === "unavailable") out.push("ExpDrift: Flagsmith unreachable; nothing was verified (passed with a warning)");
-  else if (r.status === "incomplete") out.push(`ExpDrift: INCOMPLETE: no drift found, but some Flagsmith data could not be read (${r.experiments.length} running ${r.experiments.length === 1 ? "experiment" : "experiments"})`);
+  else if (r.status === "incomplete") out.push(`ExpDrift: INCOMPLETE: no drift found, but not everything could be checked (${r.experiments.length} running ${r.experiments.length === 1 ? "experiment" : "experiments"})`);
   else if (!r.findings.length) out.push(`ExpDrift: no experiment drift (${r.experiments.length} running ${r.experiments.length === 1 ? "experiment" : "experiments"} checked)`);
   for (const f of r.findings) {
     const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "flagsmith-config";
     out.push(`${where}  ${f.severity}${f.confidence === "likely" ? " (likely)" : ""}  ${f.rule}  ${f.message}`);
-    if (f.suggestion) out.push(`    fix: ${f.suggestion.replacement.trim()}`);
+    if (f.suggestion) out.push(`    ${f.confidence === "likely" || f.suggestion.manual ? "suggestion (review by hand, never auto-applied)" : "fix"}: ${f.suggestion.replacement.trim()}`);
   }
   for (const c of r.unverifiable) out.push(`${c.file}:${c.line}  unverifiable  ${c.method}(${c.nameExpr ?? "?"})`);
   const errors = r.findings.filter((f) => f.severity === "error").length;

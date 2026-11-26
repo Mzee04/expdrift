@@ -18,6 +18,7 @@ import { GetOnlyClient, type FetchLike } from "../src/flagsmith/http.ts";
 import { FlagsmithApiError, type ExperimentSource } from "../src/flagsmith/source.ts";
 import { FixBranchConflictError, octokitApi, type GitHubApi } from "../src/github.ts";
 import { renderMarkdown } from "../src/report/markdown.ts";
+import { renderText } from "../src/report/text.ts";
 import { applySuggestions, mergeSuggestions } from "../src/report/suggestions.ts";
 import { replaceLiteral } from "../src/rules/index.ts";
 import { collectConstants, parse } from "../src/scan/ts-scanner.ts";
@@ -1066,5 +1067,62 @@ describe("R2-D unsupported glob syntax in .expdrift.yml is reported", () => {
   });
   it("supported syntax (**, *, ?, {a,b}) produces no warning", () => {
     expect(parseConfig("include: ['src/**/*.{ts,js}', 'a?.py']\n").warnings).toEqual([]);
+  });
+});
+
+/* Third pass (independent re-review of 43b71a1). Each test failed on 43b71a1. */
+describe("R3 re-review fixes", () => {
+  const line = `flagsmith.trackEvent("checkoutCompleted", { identifier: user.email });`;
+  const mk = (rule: Finding["rule"], confidence: Finding["confidence"], replacement: string, severity: Finding["severity"] = "error"): Finding => ({ rule, severity, confidence, experiment: null, file: "src/shop.ts", line: 4, message: "m.", why: "w", key: rule, suggestion: { file: "src/shop.ts", line: 4, original: line, replacement } });
+  const report = (findings: Finding[]) => ({ status: "drift" as const, findings, unverifiable: [], experiments: [], warnings: [], incompleteReasons: [], suppressed: { count: 0, rules: [] }, checkedAt: "2026-11-26T00:00:00Z", apiError: false });
+  it("two different suggestions on one line: the one not posted inline still appears in the comment", async () => {
+    const auto = mk("ED001", "certain", line.replace("checkoutCompleted", "checkout_completed"));
+    const manual = mk("ED005", "likely", line.replace("user.email", "user.id"), "warning");
+    const api = mockApi();
+    const source: ExperimentSource = { name: "s", listRunningExperiments: async () => ({ fetchedAt: "", source: "s", experiments: [], warnings: [] }) };
+    const core = mockCore();
+    // Drive the Action's inline + sticky path with a fixed report.
+    const engine = await import("../src/engine.ts");
+    const spy = vi.spyOn(engine, "analyze").mockResolvedValue(report([auto, manual]) as never);
+    try {
+      await run({ core, context: prContext, api, source, trees: memTrees(goodShop, goodShop) });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((api.createReviewComment as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+    const sticky = api.comments.at(-1)!.body;
+    expect(sticky).toContain(line.replace("user.email", "user.id"));
+  });
+  it("text output labels likely and review-only suggestions as such, never as `fix:`", () => {
+    const out = renderText(report([mk("ED005", "likely", line.replace("user.email", "user.id"), "warning")]) as never);
+    expect(out).not.toMatch(/^\s+fix:/m);
+    expect(out).toMatch(/review by hand/);
+  });
+  it("a non-Flagsmith error in the PR check (broken base .expdrift.yml) is a config error, not 'Flagsmith unreachable'", async () => {
+    const core = mockCore();
+    const code = await run({ core, context: prContext, api: mockApi(), source: src([experiment()]), trees: memTrees({ ...goodShop, ".expdrift.yml": "include: [unclosed\n" }, goodShop) });
+    expect(code).toBe(2);
+    expect(core.failed.join()).not.toMatch(/unreachable/);
+  });
+  it("CLI fix output is scrubbed of the API key, and the count only includes fixes that were written", async () => {
+    const key = "secret-key-abcdef123";
+    const dir = mkdtempSync(join(tmpdir(), "expdrift-scrub-"));
+    const snap = JSON.parse(readFileSync(join(root, "test/fixtures/flagsmith-snapshot.json"), "utf8"));
+    snap.experiments[0].metrics[0].event = `checkout_completed_${key}`;
+    const sf = join(dir, "snap.json");
+    writeFileSync(sf, JSON.stringify(snap));
+    const base = join(dir, "base");
+    const head = join(dir, "head");
+    mkdirSync(join(base, "src"), { recursive: true });
+    mkdirSync(join(head, "src"), { recursive: true });
+    const body = (ev: string) => NODE(`${expo}\nflagsmith.trackEvent("${ev}", { identifier: user.id });`);
+    writeFileSync(join(base, "src/shop.ts"), body(`checkout_completed_${key}`));
+    writeFileSync(join(head, "src/real.ts"), body(`checkoutCompleted_${key}`));
+    symlinkSync(join(head, "src/real.ts"), join(head, "src/shop.ts"));
+    writeFileSync(join(base, "src/real.ts"), body(`checkout_completed_${key}`));
+    const out: string[] = [];
+    await main(["fix", "--base-dir", base, "--head-dir", head, "--offline", sf, "--yes"], { out: (s) => void out.push(s), err: (s) => void out.push(s), env: { FLAGSMITH_API_KEY: key }, cwd: root });
+    expect(out.join("\n")).not.toContain(key);
+    expect(out.join("\n")).toMatch(/Applied 1 fix/);
   });
 });

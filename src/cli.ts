@@ -32,7 +32,8 @@ Exit codes: 0 pass, 1 findings at or above --fail-on, 2 config error or Flagsmit
             (401/403/404, a redirect, http:// to a remote host, wrong environment), 3 the request cap
             was hit (always), or with --fail-on-api-error: Flagsmith unreachable or the result is
             incomplete (variations, metric definitions or source files could not be read, coverage gaps).
-            snapshot uses the same codes. fix --yes never writes on an incomplete result (exit 3).`;
+            snapshot: 2 misconfiguration, 3 Flagsmith unreachable or request cap hit, 3 incomplete with
+            --fail-on-api-error. fix --yes never writes on an incomplete result (exit 3).`;
 
 export interface CliIO {
   out: (s: string) => void;
@@ -163,24 +164,28 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
             if (f.suggestion && !files.has(f.suggestion.file)) files.set(f.suggestion.file, head.read(f.suggestion.file) ?? "");
           }
           const res = applySuggestions(files, report.findings);
-          for (const s of res.applied) io.out(`${flags.yes ? "fixed" : "would fix"} ${s.file}:${s.line}\n  - ${s.original.trim()}\n  + ${s.replacement.trim()}`);
-          for (const s of res.skipped) io.out(`skipped ${s.file}:${s.line}: ${s.detail}`);
+          const say = (t: string) => io.out(scrub(t, [env.FLAGSMITH_API_KEY]));
+          if (!flags.yes) for (const s of res.applied) say(`would fix ${s.file}:${s.line}\n  - ${s.original.trim()}\n  + ${s.replacement.trim()}`);
+          for (const s of res.skipped) say(`skipped ${s.file}:${s.line}: ${s.detail}`);
           const manual = report.findings.filter((f) => !f.suggestion);
-          for (const f of manual) io.out(`manual ${f.rule} ${f.file ?? "flagsmith-config"}${f.line ? `:${f.line}` : ""} ${f.message}`);
+          for (const f of manual) say(`manual ${f.rule} ${f.file ?? "flagsmith-config"}${f.line ? `:${f.line}` : ""} ${f.message}`);
           if (flags.yes) {
-            const written = new Set<string>();
-            let failed = 0;
+            const tried = new Set<string>();
+            const failedFiles = new Set<string>();
             for (const s of res.applied) {
-              if (written.has(s.file)) continue;
-              written.add(s.file);
+              if (tried.has(s.file)) continue;
+              tried.add(s.file);
               try {
                 writeFixSafely(headDir, s.file, res.files.get(s.file)!, files.get(s.file)!);
               } catch (err) {
-                failed++;
-                io.err(`not written: ${(err as Error).message}`);
+                failedFiles.add(s.file);
+                io.err(scrub(`not written: ${(err as Error).message}`, [env.FLAGSMITH_API_KEY]));
               }
             }
-            io.out(`Applied ${res.applied.length} fixes to the working tree${failed ? ` (${failed} ${failed === 1 ? "file was" : "files were"} not written, see above)` : ""}. Nothing was committed or pushed, and Flagsmith was not changed.`);
+            const done = res.applied.filter((s) => !failedFiles.has(s.file));
+            for (const s of done) say(`fixed ${s.file}:${s.line}\n  - ${s.original.trim()}\n  + ${s.replacement.trim()}`);
+            const failed = failedFiles.size;
+            say(`Applied ${done.length} ${done.length === 1 ? "fix" : "fixes"} to the working tree${failed ? ` (${failed} ${failed === 1 ? "file was" : "files were"} not written, see above)` : ""}. Nothing was committed or pushed, and Flagsmith was not changed.`);
             return failed ? 2 : 0;
           }
           if (incomplete) {

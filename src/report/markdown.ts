@@ -4,8 +4,13 @@ import { isAuto, suggestionBlock, unifiedDiff } from "./suggestions.ts";
 
 export const MARKER = "<!-- expdrift -->";
 
+/** Identifies one posted inline suggestion: the line and the exact replacement. */
+export function inlineKey(s: { file: string; line: number; replacement: string }): string {
+  return `${s.file}:${s.line}\n${s.replacement}`;
+}
+
 export interface MarkdownOptions {
-  /** Lines (file:line) already posted as inline review suggestions; those get no unified diff here. */
+  /** Suggestions already posted inline (keys from inlineKey); those get no unified diff here. */
   inlineSuggestions?: Set<string>;
 }
 
@@ -13,7 +18,7 @@ function headline(r: Report): string {
   const blocking = r.findings.filter((f) => f.severity === "error").length;
   const warnings = r.findings.length - blocking;
   if (r.status === "unavailable") return "ExpDrift: could not reach Flagsmith (unverified; passed with a warning)";
-  if (r.status === "incomplete") return "ExpDrift: incomplete check (no drift found, but some Flagsmith data could not be read)";
+  if (r.status === "incomplete") return "ExpDrift: incomplete check (no drift found, but not everything could be checked; reasons above)";
   if (!r.findings.length) return "ExpDrift: no experiment drift";
   const parts = [];
   if (blocking) parts.push(`${blocking} ${blocking === 1 ? "problem" : "problems"} would break running experiments`);
@@ -81,7 +86,7 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
       out.push(`| ${f.rule} ${RULES[f.rule].title} (${sev}${conf}) | ${loc(f)} | ${esc(f.message)} | ${esc(f.why)} |`);
     }
     out.push("");
-    const fixes = fs.filter((f) => f.suggestion && !opts.inlineSuggestions?.has(`${f.suggestion.file}:${f.suggestion.line}`));
+    const fixes = fs.filter((f) => f.suggestion && !opts.inlineSuggestions?.has(inlineKey(f.suggestion)));
     const byLine = new Map<string, Finding[]>();
     for (const f of fixes) {
       const k = `${f.suggestion!.file}:${f.suggestion!.line}${isAuto(f) ? "" : "|manual"}`;

@@ -4,10 +4,10 @@ import { applyFixes } from "./apply.ts";
 import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn, type FailOn } from "./engine.ts";
 import { scrub } from "./env.ts";
 import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
-import type { ExperimentSource } from "./flagsmith/source.ts";
+import { FlagsmithApiError, type ExperimentSource } from "./flagsmith/source.ts";
 import { commentableLines, isOwnComment, type GitHubApi } from "./github.ts";
 import { renderJson } from "./report/json.ts";
-import { inlineCommentBody, MARKER, prose, renderMarkdown, renderSkipped } from "./report/markdown.ts";
+import { inlineCommentBody, inlineKey, MARKER, prose, renderMarkdown, renderSkipped } from "./report/markdown.ts";
 import { GitTree, type FileTree } from "./tree.ts";
 import type { Report } from "./types.ts";
 
@@ -73,21 +73,23 @@ async function postInlineSuggestions(api: GitHubApi, pr: number, headSha: string
   const self = (await api.selfLogin?.()) ?? null;
   // Only ExpDrift's own review comments count as "already posted": anyone can paste the marker.
   const existing = (await api.listReviewComments(pr)).filter((c) => isOwnComment(c, self)).map((c) => c.body ?? "");
-  const done = new Set<string>();
+  const done = new Map<string, string>();
   for (const f of report.findings) {
     const s = f.suggestion;
     if (!s || !lines.get(s.file)?.has(s.line)) continue;
     const where = `${s.file}:${s.line}`;
+    // GitHub takes one suggestion per line. A second, different suggestion for the same line is not
+    // marked as posted, so the sticky comment still shows it as a diff.
     if (done.has(where)) {
-      posted.add(where);
+      if (done.get(where) === s.replacement) posted.add(inlineKey(s));
       continue;
     }
-    done.add(where);
+    done.set(where, s.replacement);
     const marker = INLINE_MARKER(`${where}:${createHash("sha256").update(s.replacement).digest("hex").slice(0, 16)}`);
     if (!existing.some((b) => b.includes(marker))) {
       await api.createReviewComment(pr, { commit_id: headSha, path: s.file, line: s.line, body: scrub(`${marker}\n${inlineCommentBody(f)}`, secrets) });
     }
-    posted.add(where);
+    posted.add(inlineKey(s));
   }
   return posted;
 }
@@ -159,8 +161,13 @@ export async function run(deps: ActionDeps): Promise<number> {
         core.setFailed(scrub(`ExpDrift: ${err.message}`, secrets));
         return 2;
       }
-      core.setFailed(scrub(`ExpDrift: Flagsmith unreachable: ${(err as Error).message}`, secrets));
-      return 3;
+      if (err instanceof FlagsmithApiError) {
+        core.setFailed(scrub(`ExpDrift: Flagsmith unreachable: ${err.message}`, secrets));
+        return 3;
+      }
+      // Anything else (an invalid .expdrift.yml in the base branch, a git error) is a setup problem.
+      core.setFailed(scrub(`ExpDrift: ${(err as Error).message}`, secrets));
+      return 2;
     }
     const problems: string[] = [];
     let inline = new Set<string>();
