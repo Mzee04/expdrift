@@ -18,11 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Mzee04/expdrift@dc4cdba1bf8a71c4ddb090617e81ef9520e94396   # pinned commit; update deliberately, never use ./ or a branch
+      - uses: Mzee04/expdrift@124a34c8028f0552a8f1c9da4a6f5aea90ec101c   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
           flagsmith-project-id: ${{ vars.FLAGSMITH_PROJECT_ID }}
+          # fork-pr-policy: fail   # fail closed: fork PRs (no secrets, nothing verified) fail instead of passing as skipped
           # Self-hosted Flagsmith:
           # flagsmith-api-url: https://flagsmith.example.com
           # flagsmith-dashboard-url: https://flagsmith.example.com
@@ -39,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Mzee04/expdrift@dc4cdba1bf8a71c4ddb090617e81ef9520e94396   # pinned commit; update deliberately, never use ./ or a branch
+      - uses: Mzee04/expdrift@124a34c8028f0552a8f1c9da4a6f5aea90ec101c   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
