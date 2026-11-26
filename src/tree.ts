@@ -98,11 +98,21 @@ export class GitTree implements FileTree {
     this.label = ref;
   }
   list(): string[] {
-    const out = execFileSync("git", ["ls-tree", "-r", "-z", this.#ref], {
-      cwd: this.#cwd,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    let out: string;
+    try {
+      out = execFileSync("git", ["ls-tree", "-r", "-z", this.#ref], {
+        cwd: this.#cwd,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      const detail = String((err as { stderr?: unknown }).stderr ?? "").trim() || (err as Error).message;
+      throw new Error(
+        `Could not read commit ${this.#ref} with git (${detail}). In GitHub Actions, check out with actions/checkout and fetch-depth: 0 so the base and head commits are available.`,
+        { cause: err },
+      );
+    }
     // "<mode> <type> <sha>\t<path>": keep regular files only (no symlinks 120000, no submodules).
     return out
       .split("\0")

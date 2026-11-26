@@ -78,6 +78,8 @@ describe("demo-shop end to end (offline snapshot)", () => {
     git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qam", "rename");
     expect((await cli(["check", "--base", "main", "--head", "feature", "--offline", snap], dir)).code).toBe(1);
     expect(new GitTree("main", dir).list()).toContain("server/index.js");
+    // A commit missing from a shallow checkout gets a hint instead of a bare git error.
+    expect(() => new GitTree("1111111111111111111111111111111111111111", dir).list()).toThrow(/fetch-depth: 0/);
 
     const dry = await cli(["fix", "--base", "main", "--offline", snap], dir);
     expect(dry.out).toContain("Dry run: 2 fixes ready");
