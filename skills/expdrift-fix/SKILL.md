@@ -90,7 +90,7 @@ The fix PR targets the original PR's branch, so its author reviews and merges it
 scripts/verify.sh .expdrift/before.json "$BASE"
 ```
 
-Expect: `flagsmith: unchanged`, the served variants (for example `control buy_now`) include every key the code compares against, and the ExpDrift summary `0E 0W`. Report these three lines to the human. If Flagsmith changed during the job, stop and tell them.
+Expect: `flagsmith: unchanged`, the served variants (for example `control buy_now`) include every key the code compares against, and the ExpDrift summary `0E 0W`. Report these three lines to the human. A nonzero exit (Flagsmith changed, an evaluation failed, or a variant was never served) means stop and tell them.
 
 ## Report back (short)
 
