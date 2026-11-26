@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { run, type ActionCore, type ActionContext } from "../src/action.ts";
 import { OfflineSource } from "../src/flagsmith/offline.ts";
-import type { ExperimentSource } from "../src/flagsmith/source.ts";
+import { FlagsmithApiError, type ExperimentSource } from "../src/flagsmith/source.ts";
 import type { GitHubApi } from "../src/github.ts";
 import { commentableLines } from "../src/github.ts";
 import { DirTree } from "../src/tree.ts";
@@ -29,14 +29,14 @@ function mockCore(inputs: Record<string, string> = {}) {
 }
 
 function mockApi(over: Partial<GitHubApi> = {}) {
-  const comments: { id: number; body: string }[] = [];
+  const comments: { id: number; body: string; user?: { login: string; type: string } }[] = [];
   const api: GitHubApi & { comments: typeof comments; review: unknown[]; fixPRs: unknown[] } = {
     comments,
     review: [],
     fixPRs: [],
     listIssueComments: async () => comments,
     createIssueComment: vi.fn(async (_n: number, body: string) => {
-      comments.push({ id: comments.length + 1, body });
+      comments.push({ id: comments.length + 1, body, user: { login: "github-actions[bot]", type: "Bot" } });
       return { id: comments.length };
     }),
     updateIssueComment: vi.fn(async (id: number, body: string) => {
@@ -88,7 +88,7 @@ describe("GitHub Action", () => {
   });
 
   it("passes with a warning when Flagsmith is down", async () => {
-    const down: ExperimentSource = { name: "down", listRunningExperiments: async () => Promise.reject(new Error("ECONNREFUSED")) };
+    const down: ExperimentSource = { name: "down", listRunningExperiments: async () => Promise.reject(new FlagsmithApiError("Flagsmith unreachable: ECONNREFUSED", null)) };
     const api = mockApi();
     const core = mockCore();
     expect(await run({ core, context: prContext, api, source: down, trees })).toBe(0);
@@ -96,7 +96,7 @@ describe("GitHub Action", () => {
   });
 
   it("fails on outage only when fail-on-api-error is true", async () => {
-    const down: ExperimentSource = { name: "down", listRunningExperiments: async () => Promise.reject(new Error("ECONNREFUSED")) };
+    const down: ExperimentSource = { name: "down", listRunningExperiments: async () => Promise.reject(new FlagsmithApiError("Flagsmith returned 503 after 4 attempts", 503)) };
     expect(await run({ core: mockCore({ "fail-on-api-error": "true" }), context: prContext, api: mockApi(), source: down, trees })).toBe(3);
   });
 

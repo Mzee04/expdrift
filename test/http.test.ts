@@ -121,6 +121,6 @@ describe("FlagsmithApiSource", () => {
     const src = new FlagsmithApiSource({ apiKey: "k", environmentKey: env, fetch, sleep: noSleep, includeExposures: false });
     const snap = await src.listRunningExperiments();
     expect(snap.experiments[0]!.metrics[0]).toMatchObject({ event: null, definitionUnknown: true });
-    expect(snap.warnings.join()).toMatch(/Unknown metric definition/);
+    expect((snap.incomplete ?? []).join()).toMatch(/Unknown metric definition/);
   });
 });

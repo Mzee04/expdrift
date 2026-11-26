@@ -13,6 +13,12 @@ export interface GitHubApi {
   }>;
   getPermission(username: string): Promise<string>;
   getFile(path: string, ref: string): Promise<string | null>;
+  /** Login of the token's own account, or null when the token can't tell (GITHUB_TOKEN). */
+  selfLogin?(): Promise<string | null>;
+  /**
+   * Creates (or, if ExpDrift already made it, force-updates) `newBranch` with one commit on top of
+   * `parentSha`, keeping each file's original mode, then opens a PR or reuses the open one.
+   */
   createFixPullRequest(args: {
     baseBranch: string;
     parentSha: string;
@@ -21,7 +27,16 @@ export interface GitHubApi {
     title: string;
     body: string;
     message: string;
-  }): Promise<{ number: number; url: string }>;
+  }): Promise<{ number: number; url: string; reused?: boolean }>;
+}
+
+export const DEFAULT_BOT_LOGIN = "github-actions[bot]";
+
+/** True for comments posted by ExpDrift's own account (never a human's comment that quotes the marker). */
+export function isOwnComment(c: { user?: { login?: string; type?: string } | null }, selfLogin: string | null): boolean {
+  const login = c.user?.login ?? "";
+  if (selfLogin) return login === selfLogin;
+  return login === DEFAULT_BOT_LOGIN && (c.user?.type ?? "Bot") === "Bot";
 }
 
 /** Right-hand line numbers added or modified by a unified diff patch (where review comments are allowed). */
@@ -81,18 +96,51 @@ export function octokitApi(octokit: any, owner: string, repo: string): GitHubApi
         return null;
       }
     },
+    async selfLogin() {
+      try {
+        const r = await rest.users.getAuthenticated();
+        return (r.data.login as string) || null;
+      } catch {
+        return null; // GITHUB_TOKEN can't call /user; the caller falls back to github-actions[bot]
+      }
+    },
     async createFixPullRequest({ baseBranch, parentSha, newBranch, files, title, body, message }) {
       const parent = await rest.git.getCommit({ owner, repo, commit_sha: parentSha });
-      const tree = await rest.git.createTree({
-        owner,
-        repo,
-        base_tree: parent.data.tree.sha,
-        tree: [...files].map(([path, content]) => ({ path, mode: "100644", type: "blob", content })),
-      });
+      const rootTree = parent.data.tree.sha as string;
+      const entries = [];
+      for (const [path, content] of files) {
+        const mode = await fileMode(rest, owner, repo, rootTree, path);
+        if (mode !== "100644" && mode !== "100755") throw new Error(`${path} is not a regular file (mode ${mode ?? "missing"}), so ExpDrift will not rewrite it`);
+        entries.push({ path, mode, type: "blob", content });
+      }
+      const tree = await rest.git.createTree({ owner, repo, base_tree: rootTree, tree: entries });
       const commit = await rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [parentSha] });
-      await rest.git.createRef({ owner, repo, ref: `refs/heads/${newBranch}`, sha: commit.data.sha });
+      try {
+        await rest.git.createRef({ owner, repo, ref: `refs/heads/${newBranch}`, sha: commit.data.sha });
+      } catch (err) {
+        if ((err as { status?: number }).status !== 422) throw err;
+        // The branch exists from an earlier /expdrift apply on this same head: point it at the new commit.
+        await rest.git.updateRef({ owner, repo, ref: `heads/${newBranch}`, sha: commit.data.sha, force: true });
+      }
+      const open = await rest.pulls.list({ owner, repo, head: `${owner}:${newBranch}`, base: baseBranch, state: "open", per_page: 1 });
+      if (open.data.length) return { number: open.data[0].number, url: open.data[0].html_url, reused: true };
       const pr = await rest.pulls.create({ owner, repo, title, body, head: newBranch, base: baseBranch });
       return { number: pr.data.number, url: pr.data.html_url };
     },
   };
+}
+
+/** Reads a path's git mode by walking the tree one directory at a time (works for any repo size). */
+async function fileMode(rest: any, owner: string, repo: string, rootTree: string, path: string): Promise<string | null> {
+  const parts = path.split("/");
+  let sha = rootTree;
+  for (let i = 0; i < parts.length; i++) {
+    const t = await rest.git.getTree({ owner, repo, tree_sha: sha });
+    const entry = (t.data.tree as { path: string; mode: string; type: string; sha: string }[]).find((e) => e.path === parts[i]);
+    if (!entry) return null;
+    if (i === parts.length - 1) return entry.mode;
+    if (entry.type !== "tree") return null;
+    sha = entry.sha;
+  }
+  return null;
 }

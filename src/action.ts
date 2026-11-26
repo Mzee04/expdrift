@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { applyFixes } from "./apply.ts";
-import { analyze, exitCodeFor } from "./engine.ts";
+import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn, type FailOn } from "./engine.ts";
 import { scrub } from "./env.ts";
 import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
 import type { ExperimentSource } from "./flagsmith/source.ts";
-import { commentableLines, type GitHubApi } from "./github.ts";
+import { commentableLines, isOwnComment, type GitHubApi } from "./github.ts";
 import { renderJson } from "./report/json.ts";
-import { inlineCommentBody, MARKER, renderMarkdown } from "./report/markdown.ts";
+import { inlineCommentBody, MARKER, prose, renderMarkdown, renderSkipped } from "./report/markdown.ts";
 import { GitTree, type FileTree } from "./tree.ts";
 import type { Report } from "./types.ts";
 
@@ -42,27 +43,28 @@ export interface ActionDeps {
 const INLINE_MARKER = (key: string) => `<!-- expdrift-inline:${key} -->`;
 
 function inputs(core: ActionCore) {
-  const failOn = (core.getInput("fail-on") || "error") as "error" | "warning" | "never";
   return {
     apiKey: core.getInput("flagsmith-api-key"),
     environmentKey: core.getInput("flagsmith-environment-key"),
     projectId: core.getInput("flagsmith-project-id"),
     apiUrl: core.getInput("flagsmith-api-url") || DEFAULT_API_URL,
     dashboardUrl: core.getInput("flagsmith-dashboard-url") || DEFAULT_DASHBOARD_URL,
-    failOn,
+    failOnRaw: core.getInput("fail-on"),
     failOnApiError: core.getInput("fail-on-api-error") === "true",
     source: core.getInput("source") || "api",
   };
 }
 
 async function upsertSticky(api: GitHubApi, pr: number, body: string): Promise<void> {
+  const self = (await api.selfLogin?.()) ?? null;
   const comments = await api.listIssueComments(pr);
-  const mine = comments.find((c) => c.body?.includes(MARKER));
+  // Only ExpDrift's own comment is updated: anyone can paste the marker into a comment.
+  const mine = comments.find((c) => c.body?.includes(MARKER) && isOwnComment(c, self));
   if (mine) await api.updateIssueComment(mine.id, body);
   else await api.createIssueComment(pr, body);
 }
 
-async function postInlineSuggestions(api: GitHubApi, pr: number, headSha: string, report: Report): Promise<Set<string>> {
+async function postInlineSuggestions(api: GitHubApi, pr: number, headSha: string, report: Report, secrets: string[]): Promise<Set<string>> {
   const posted = new Set<string>();
   const files = await api.listPullFiles(pr);
   const lines = new Map(files.map((f) => [f.filename, commentableLines(f.patch)]));
@@ -72,12 +74,16 @@ async function postInlineSuggestions(api: GitHubApi, pr: number, headSha: string
     const s = f.suggestion;
     if (!s || !lines.get(s.file)?.has(s.line)) continue;
     const where = `${s.file}:${s.line}`;
-    posted.add(where);
-    if (done.has(where)) continue;
+    if (done.has(where)) {
+      posted.add(where);
+      continue;
+    }
     done.add(where);
-    const marker = INLINE_MARKER(`${where}:${s.replacement}`);
-    if (existing.some((b) => b.includes(marker))) continue;
-    await api.createReviewComment(pr, { commit_id: headSha, path: s.file, line: s.line, body: `${marker}\n${inlineCommentBody(f)}` });
+    const marker = INLINE_MARKER(`${where}:${createHash("sha256").update(s.replacement).digest("hex").slice(0, 16)}`);
+    if (!existing.some((b) => b.includes(marker))) {
+      await api.createReviewComment(pr, { commit_id: headSha, path: s.file, line: s.line, body: scrub(`${marker}\n${inlineCommentBody(f)}`, secrets) });
+    }
+    posted.add(where);
   }
   return posted;
 }
@@ -89,10 +95,23 @@ function defaultTrees(baseSha: string, headSha: string) {
 export async function run(deps: ActionDeps): Promise<number> {
   const { core, context, api } = deps;
   const inp = inputs(core);
+  const secrets = [inp.apiKey];
+  let failOn: FailOn;
+  try {
+    failOn = parseFailOn(inp.failOnRaw);
+  } catch (err) {
+    core.setFailed(`ExpDrift: ${(err as Error).message}`);
+    return 2;
+  }
   const isFork = (pr: NonNullable<ActionContext["payload"]["pull_request"]>) => !pr.head.repo || pr.head.repo.full_name !== pr.base.repo.full_name;
 
   if (context.eventName === "pull_request" && context.payload.pull_request && isFork(context.payload.pull_request) && !inp.apiKey) {
-    core.notice("ExpDrift: secrets are unavailable on fork PRs, so the check is skipped. A maintainer can run it from a branch in this repo.");
+    const reason = "Secrets are unavailable on fork PRs, so ExpDrift could not read the running experiments and did not check this PR. A maintainer can run it from a branch in this repo.";
+    core.notice(`ExpDrift: skipped (unverified). ${reason}`);
+    core.setOutput("status", "skipped");
+    core.setOutput("findings-count", 0);
+    core.setOutput("errors-count", 0);
+    await core.summary(renderSkipped(reason));
     return 0;
   }
   if (!inp.apiKey && !deps.source) {
@@ -116,19 +135,43 @@ export async function run(deps: ActionDeps): Promise<number> {
     try {
       report = await check(pr.base.sha, pr.head.sha);
     } catch (err) {
-      core.setFailed(scrub(`ExpDrift: Flagsmith unreachable: ${(err as Error).message}`, [inp.apiKey]));
+      if (err instanceof FlagsmithConfigError) {
+        core.setFailed(scrub(`ExpDrift: ${err.message}`, secrets));
+        return 2;
+      }
+      core.setFailed(scrub(`ExpDrift: Flagsmith unreachable: ${(err as Error).message}`, secrets));
       return 3;
     }
-    const inline = report.findings.length ? await postInlineSuggestions(api, pr.number, pr.head.sha, report) : new Set<string>();
-    const body = scrub(renderMarkdown(report, { inlineSuggestions: inline }), [inp.apiKey]);
-    await upsertSticky(api, pr.number, body);
-    await core.summary(body);
+    const problems: string[] = [];
+    let inline = new Set<string>();
+    if (report.findings.length) {
+      try {
+        inline = await postInlineSuggestions(api, pr.number, pr.head.sha, report, secrets);
+      } catch (err) {
+        problems.push(`Could not post inline suggestions (${(err as Error).message}); the fixes are in the comment instead.`);
+      }
+    }
+    const body = scrub(renderMarkdown(report, { inlineSuggestions: inline }), secrets);
+    try {
+      await upsertSticky(api, pr.number, body);
+    } catch (err) {
+      problems.push(`Could not post the PR comment (${(err as Error).message}); the report is in this job summary.`);
+    }
+    for (const p of problems) core.warning(scrub(`ExpDrift: ${p}`, secrets));
+    try {
+      await core.summary(problems.length ? `${body}\n\n${problems.map((p) => `> **Note:** ${scrub(p, secrets)}`).join("\n")}` : body);
+    } catch (err) {
+      core.warning(`ExpDrift: could not write the job summary (${(err as Error).message}).`);
+    }
+    core.setOutput("status", report.status);
     core.setOutput("findings-count", report.findings.length);
     core.setOutput("errors-count", report.findings.filter((f) => f.severity === "error").length);
-    core.setOutput("report-json", scrub(renderJson(report), [inp.apiKey]));
-    for (const w of report.warnings) core.warning(scrub(w, [inp.apiKey]));
-    const code = exitCodeFor(report, inp.failOn);
-    if (code) core.setFailed(`ExpDrift: ${report.findings.length} experiment drift findings. See the PR comment.`);
+    core.setOutput("suppressed-count", report.suppressed.count);
+    core.setOutput("report-json", scrub(renderJson(report), secrets));
+    for (const w of [...report.warnings, ...report.incompleteReasons]) core.warning(scrub(w, secrets));
+    const code = exitCodeFor(report, failOn, inp.failOnApiError);
+    if (code === 1) core.setFailed(`ExpDrift: ${report.findings.length} experiment drift findings. See the PR comment.`);
+    else if (code === 3) core.setFailed(`ExpDrift: the check is ${report.status} and fail-on-api-error is true.`);
     return code;
   }
 
@@ -140,17 +183,36 @@ export async function run(deps: ActionDeps): Promise<number> {
     }
     const number = context.payload.issue.number;
     const commenter = context.payload.comment?.user?.login ?? "";
-    const pr = await api.getPull(number);
-    deps.fetchPrHead?.(number);
-    const report = await check(pr.base.sha, pr.head.sha);
-    const res = await applyFixes({ api, prNumber: number, commenter, report, repoFullName: context.repoFullName });
-    const msg =
-      res.status === "opened"
-        ? `ExpDrift opened #${res.number} with ${res.applied} ${res.applied === 1 ? "fix" : "fixes"} targeting this PR's branch. Review and merge it yourself: ${res.url}`
-        : `ExpDrift did not open a fix PR. ${res.reason}`;
-    await api.createIssueComment(number, msg);
+    let msg: string;
+    let code = 0;
+    try {
+      const res = await applyFixes({
+        api,
+        prNumber: number,
+        commenter,
+        repoFullName: context.repoFullName,
+        analyze: async (baseSha, headSha) => {
+          deps.fetchPrHead?.(number);
+          return check(baseSha, headSha);
+        },
+      });
+      if (res.status === "opened") {
+        msg = `ExpDrift ${res.reused ? "updated" : "opened"} #${res.number} with ${res.applied} ${res.applied === 1 ? "fix" : "fixes"} targeting this PR's branch. Review and merge it yourself: ${res.url}`;
+        if (res.skipped.length) msg += `\n\nNot applied:\n${res.skipped.map((s) => `- ${s}`).join("\n")}`;
+      } else msg = `ExpDrift did not open a fix PR. ${res.reason}`;
+    } catch (err) {
+      msg = `ExpDrift could not complete \`/expdrift apply\`: ${prose((err as Error).message)}. Nothing was pushed and Flagsmith was not changed.`;
+      code = 1;
+    }
+    msg = scrub(msg, secrets);
+    try {
+      await api.createIssueComment(number, msg);
+    } catch (err) {
+      core.warning(scrub(`ExpDrift: could not reply on the PR (${(err as Error).message}).`, secrets));
+    }
     core.info(msg);
-    return 0;
+    if (code) core.setFailed(msg);
+    return code;
   }
 
   core.info(`ExpDrift: event ${context.eventName} is not handled.`);

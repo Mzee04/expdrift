@@ -12,7 +12,8 @@ export interface MarkdownOptions {
 function headline(r: Report): string {
   const blocking = r.findings.filter((f) => f.severity === "error").length;
   const warnings = r.findings.length - blocking;
-  if (r.apiError) return "ExpDrift: could not reach Flagsmith (check passed with a warning)";
+  if (r.status === "unavailable") return "ExpDrift: could not reach Flagsmith (unverified; passed with a warning)";
+  if (r.status === "incomplete") return "ExpDrift: incomplete check (no drift found, but some Flagsmith data could not be read)";
   if (!r.findings.length) return "ExpDrift: no experiment drift";
   const parts = [];
   if (blocking) parts.push(`${blocking} ${blocking === 1 ? "problem" : "problems"} would break running experiments`);
@@ -20,18 +21,44 @@ function headline(r: Report): string {
   return `ExpDrift: ${parts.join(", ")}`;
 }
 
-function esc(s: string): string {
-  return s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+/**
+ * Escapes text for a Markdown table cell. Code spans (`...`) are kept as code, with only `|`
+ * escaped; everything else is treated as untrusted prose: HTML, links/images, emphasis and
+ * @mentions are neutralised. PR-derived values are always wrapped in code spans by the rules
+ * (with backticks inside them replaced), so the only backticks here are ExpDrift's own.
+ */
+export function esc(s: string): string {
+  return s
+    .replace(/\r?\n/g, " ")
+    .split("`")
+    .map((seg, i) => (i % 2 === 1 ? seg.replace(/\|/g, "\\|") : prose(seg)))
+    .join("`");
+}
+
+/** Neutralises Markdown/HTML in prose: `<`/`>`/`&`, `[ ] ( ) ! * _ ~ |`, and @mentions (zero-width joiner after @). */
+export function prose(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/([\\[\]()!*_~|#])/g, "\\$1")
+    .replace(/@/g, "@\u200d");
+}
+
+/** Inline code span for any untrusted string. */
+function inlineCode(s: string): string {
+  return "`" + s.replace(/`/g, "ˋ").replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|") + "`";
 }
 
 function loc(f: Finding): string {
   if (!f.file) return "Flagsmith config";
-  return f.line ? `\`${f.file}:${f.line}\`` : `\`${f.file}\``;
+  return inlineCode(f.line ? `${f.file}:${f.line}` : f.file);
 }
 
 export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
   const out: string[] = [MARKER, `## ${headline(r)}`, ""];
-  for (const w of r.warnings) out.push(`> **Warning:** ${w}`, "");
+  for (const w of r.warnings) out.push(`> **Warning:** ${prose(w)}`, "");
+  for (const w of r.incompleteReasons) out.push(`> **Incomplete:** ${prose(w)}`, "");
 
   const byExp = new Map<string, Finding[]>();
   for (const f of r.findings) {
@@ -41,8 +68,9 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
   for (const [k, fs] of byExp) {
     const e = r.experiments.find((x) => String(x.id) === k);
     if (e) {
-      const name = e.dashboardUrl ? `[${e.name}](${e.dashboardUrl})` : e.name;
-      const meta = [`flag \`${e.flag.name}\``, `status ${e.status}`];
+      const safeUrl = e.dashboardUrl && /^https?:\/\/[^\s()<>]+$/.test(e.dashboardUrl) ? e.dashboardUrl : null;
+      const name = safeUrl ? `[${prose(e.name)}](${safeUrl})` : prose(e.name);
+      const meta = [`flag ${inlineCode(e.flag.name)}`, `status ${prose(e.status)}`];
       if (typeof e.exposures === "number") meta.push(`${e.exposures} exposures so far`);
       out.push(`### Experiment: ${name}`, meta.join(" · "), "");
     } else out.push("### Other", "");
@@ -61,20 +89,27 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
     }
     for (const [where, group] of byLine) {
       const rules = [...new Set(group.map((g) => g.rule))].join(" + ");
-      out.push(`<details><summary>Suggested fix for ${rules} at ${where}</summary>`, "", unifiedDiff(group[0]!.suggestion!), "", "</details>", "");
+      out.push(`<details><summary>Suggested fix for ${rules} at ${prose(where)}</summary>`, "", unifiedDiff(group[0]!.suggestion!), "", "</details>", "");
     }
   }
   if (r.unverifiable.length) {
     out.push("### Unverifiable call sites", "These calls use names ExpDrift could not resolve statically. Check them by hand.", "");
-    for (const c of r.unverifiable) out.push(`- \`${c.file}:${c.line}\` \`${c.method}(${c.nameExpr ?? "?"})\``);
+    for (const c of r.unverifiable) out.push(`- ${inlineCode(`${c.file}:${c.line}`)} ${inlineCode(`${c.method}(${c.nameExpr ?? "?"})`)}`);
     out.push("");
   }
   out.push("---");
+  const n = r.suppressed.count;
+  out.push(`${n} ${n === 1 ? "finding" : "findings"} suppressed by config (\`ignore:\` in the base branch's .expdrift.yml${n ? `: ${r.suppressed.rules.join(", ")}` : ""}).`);
   out.push("ExpDrift changed nothing. Commit a suggestion yourself, or a maintainer can reply `/expdrift apply` to open a separate fix PR.");
   out.push(`Read-only Flagsmith access. Checked ${r.experiments.length} running ${r.experiments.length === 1 ? "experiment" : "experiments"} at ${r.checkedAt.replace("T", " ").replace(/\.\d+Z$/, " UTC")}.`);
   return out.join("\n");
 }
 
 export function inlineCommentBody(f: Finding): string {
-  return [`**ExpDrift ${f.rule}: ${RULES[f.rule].title}**`, "", f.message, "", `> ${f.why}`, "", suggestionBlock(f.suggestion!)].join("\n");
+  return [`**ExpDrift ${f.rule}: ${RULES[f.rule].title}**`, "", esc(f.message), "", `> ${esc(f.why)}`, "", suggestionBlock(f.suggestion!)].join("\n");
+}
+
+/** Summary for a PR ExpDrift could not check (fork PRs have no secrets): neutral, never "no drift". */
+export function renderSkipped(reason: string): string {
+  return [MARKER, "## ExpDrift: skipped (unverified)", "", prose(reason), "", "This is not a pass: no running experiment was checked against this PR."].join("\n");
 }

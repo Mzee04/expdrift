@@ -24,10 +24,10 @@ inputs:
     description: Token used to comment on the PR.
     default: ${{ github.token }}
   fail-on:
-    description: "Fail the check on: error | warning | never"
+    description: "Fail the check on: error | warning | never. Any other value is a config error."
     default: error
   fail-on-api-error:
-    description: Fail when Flagsmith cannot be reached. Default false, so an outage never blocks merges.
+    description: Strict mode. Fail when Flagsmith cannot be reached (5xx, timeout, network) or the result is incomplete. Default false, so an outage never blocks merges. 401/403/404 always fail.
     default: "false"
   source:
     description: "Where experiments are read from: api (mcp is reserved for a later version)"
@@ -39,6 +39,10 @@ outputs:
     description: Number of error-severity findings.
   report-json:
     description: Machine-readable report.
+  status:
+    description: "clean | drift | incomplete | unavailable | skipped (fork PR without secrets: nothing verified)"
+  suppressed-count:
+    description: Findings hidden by ignore rules in the base branch's .expdrift.yml.
 runs:
   using: node24
   main: dist/index.js
