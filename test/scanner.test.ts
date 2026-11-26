@@ -30,6 +30,18 @@ describe("TS/JS scanner", () => {
     expect(r.calls[1]).toMatchObject({ kind: "compare", flag: "checkout_button", name: "buy_now", property: "variant" });
   });
 
+  it("finds comparisons on destructured variant and value", () => {
+    const r = scan({
+      "src/d.tsx": `import { useExperiment } from "flagsmith/react";\nexport function B() { const { variant } = useExperiment('checkout_button'); return variant === 'buy_now' ? <b/> : <i/>; }\nexport async function C(u) { const { value: v, variant: k } = await flagsmith.getExperimentFlag('checkout_button', u.id); switch (k) { case 'control': break; } return v !== 'Checkout'; }`,
+    });
+    const cmp = r.calls.filter((c) => c.kind === "compare").map((c) => [c.flag, c.property, c.name]);
+    expect(cmp).toEqual([
+      ["checkout_button", "variant", "buy_now"],
+      ["checkout_button", "variant", "control"],
+      ["checkout_button", "value", "Checkout"],
+    ]);
+  });
+
   it("resolves constants, as const maps and named imports from another file", () => {
     const r = scan({
       "src/names.ts": `export const EVENTS = { purchase: 'checkout_completed' } as const;\nexport const FLAG = 'checkout_button';`,

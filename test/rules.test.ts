@@ -138,6 +138,12 @@ describe("ED007 unknown variation value", () => {
     expect(rules(f)).toEqual(["ED007"]);
     expect(f[0]!.suggestion?.replacement).toContain("'buy_now'");
   });
+  it("flags a typo on a destructured variant", () => {
+    const base = { "src/shop.ts": NODE(`const { variant } = await flagsmith.getExperimentFlag('checkout_button', user.id);\nif (variant === 'buy_now') {}\n${conv()}`) };
+    const f = check(base, { "src/shop.ts": NODE(`const { variant } = await flagsmith.getExperimentFlag('checkout_button', user.id);\nif (variant === 'buyNow') {}\n${conv()}`) });
+    expect(rules(f)).toEqual(["ED007"]);
+    expect(f[0]!.suggestion?.replacement).toContain("'buy_now'");
+  });
   it("accepts control, the control value, keys and values", () => {
     const head = NODE(`${expo}\nif (flag.variant === 'control' || flag.variant === 'buy_now' || flag.value === 'Buy now' || flag.value === 'Checkout') {}\n${conv()}`);
     expect(check(good, { "src/shop.ts": head })).toEqual([]);

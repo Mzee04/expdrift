@@ -155,6 +155,7 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
   const { all: consts } = collectConstants(sf);
   const aliases = new Map<string, string>(); // const id = user.id
   const flagVars = new Map<string, string | null>(); // const flag = getExperimentFlag('x')
+  const fieldVars = new Map<string, { flag: string | null; property: string }>(); // const { variant } = getExperimentFlag('x')
   let sdkHint: Sdk | null = null;
 
   for (const stmt of sf.statements) {
@@ -321,6 +322,23 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
       }
     }
 
+    // const { variant, value: v } = await getExperimentFlag('x') / useExperiment('x')
+    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer) {
+      const init = unwrap(node.initializer);
+      if (ts.isCallExpression(init)) {
+        const info = calleeInfo(init);
+        const kind = info && classify(info.full, info.method);
+        if (kind === "exposure-flag" || kind === "exposure-hook") {
+          const flag = init.arguments[0] ? resolveName(init.arguments[0]).name : null;
+          for (const el of node.name.elements) {
+            if (el.dotDotDotToken || !ts.isIdentifier(el.name)) continue;
+            const prop = el.propertyName ? (ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName) ? el.propertyName.text : null) : el.name.text;
+            if (prop === "variant" || prop === "value") fieldVars.set(el.name.text, { flag, property: prop });
+          }
+        }
+      }
+    }
+
     if (ts.isCallExpression(node)) {
       const info = calleeInfo(node);
       const kind = info && classify(info.full, info.method);
@@ -401,6 +419,7 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
 
   const compareTarget = (e: ts.Expression): { flag: string | null; property: string } | null => {
     const u = unwrap(e);
+    if (ts.isIdentifier(u) && fieldVars.has(u.text)) return fieldVars.get(u.text)!;
     if (ts.isPropertyAccessExpression(u) && (u.name.text === "value" || u.name.text === "variant")) {
       const obj = unwrap(u.expression);
       if (ts.isIdentifier(obj) && flagVars.has(obj.text)) return { flag: flagVars.get(obj.text) ?? null, property: u.name.text };
