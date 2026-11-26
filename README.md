@@ -178,13 +178,13 @@ Constants are resolved across files for `export const X = "..."`, `export const 
 
 | Rule | Severity | Catches | Example |
 | --- | --- | --- | --- |
-| ED001 | error | A running experiment's metric event is no longer sent (renamed or removed). Near matches are named: a case/separator difference gets a fix; a small typo (up to two edits) is a "likely" warning with a suggestion that is never auto-applied; a version difference (`_v1` vs `_v2`) is a "likely" warning with no suggestion. | `trackEvent('checkout_completed')` → `trackEvent('checkoutCompleted')` |
+| ED001 | error | A running experiment's metric event is no longer sent (renamed or removed), or one call site sends a near match while others still send the exact name. Near matches are named: a case/separator difference gets a fix; a small typo (up to two edits) is a "likely" warning with a suggestion that is never auto-applied; a version difference (`_v1` vs `_v2`) is a "likely" warning with no suggestion. | `trackEvent('checkout_completed')` → `trackEvent('checkoutCompleted')` |
 | ED002 | warning | A metric event is sent nowhere and the PR touches tracking code (often a typo in a new call). | metric `signup_done`, code sends `signup_dne` |
 | ED003 | error | A running experiment's flag lost every exposure call. `getIdentityFlags`/`getAllFlags` record nothing. | `getExperimentFlag(...)` replaced by `getIdentityFlags(...)` |
 | ED004 | error / warning | `getExperimentFlag` with a near-miss of a running flag name (error with a fix for a case/separator difference; a typo is a "likely" warning). | `'checkout-button'` vs `checkout_button` |
 | ED005 | error / warning | Exposure and conversion use different identifiers (certain when both resolve, likely otherwise). A fix is offered only when the exposure's identifier is provably in scope at the conversion call. | `user.id` vs `user.email` |
-| ED006 | error | A server conversion without `identifier`, or browser tracking before `identify()` in the same module. | `trackEvent('checkout_completed')` on the server |
-| ED007 | error | Code compares `flag.variant` to something that is not `control` or a variation key, or `flag.value` to something that is not the control value or a variation value (type-aware: `=== 1` does not match `"1"`). | `flag.variant === 'buynow'` |
+| ED006 | error | A server conversion without `identifier`, a call that lost the `identifier` it had in the base branch, or browser tracking before `identify()` in the same module. | `trackEvent('checkout_completed')` on the server |
+| ED007 | error | Code compares `flag.variant` (or a destructured `{ variant }`) to something that is not `control` or a variation key, or `flag.value` to something that is not the control value or a variation value (type-aware: `=== 1` does not match `"1"`). | `flag.variant === 'buynow'` |
 | ED008 | warning | Live config: a variation has no key, so it records no exposures. Human fix in the dashboard (variations are locked while running). | key = null |
 | ED009 | error | Reserved event names starting with `$`. | `trackEvent('$purchase')` |
 

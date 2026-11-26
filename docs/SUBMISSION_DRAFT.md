@@ -17,6 +17,6 @@ It ships as a GitHub Action, a CLI, and an Agent Skill (expdrift-fix) that walks
 
 It runs on open-source Flagsmith: npm run selfhosted:up starts Flagsmith's official docker-compose and seeds a running experiment, so anyone can try it in one command. Tested end to end against self-hosted Flagsmith v2.295 and live on Flagsmith Cloud.
 
-How Flagsmith is used: Management API (experiments, experiment-metrics, mv-options, exposures), Flagsmith CLI v2 in the Agent Skill, @flagsmith/nodejs with enableEvents in the demo app, self-hosted Flagsmith and Flagsmith Cloud with Experimentation enabled.
+How Flagsmith is used: Management API (experiments, experiment-metrics, mv-options), Flagsmith CLI v2 in the Agent Skill, @flagsmith/nodejs with enableEvents in the demo app, self-hosted Flagsmith and Flagsmith Cloud with Experimentation enabled.
 
 Links: GitHub repo <after push>, demo video <after recording>.

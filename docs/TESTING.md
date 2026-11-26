@@ -5,7 +5,7 @@ Run on 26 Nov 2026 on Linux, Node 24.22.1.
 | Command | Result |
 | --- | --- |
 | `npm run lint` (eslint + `tsc --noEmit`, strict) and `npm run typecheck` | pass, 0 problems |
-| `npm test` (vitest, offline, no keys) | 7 files, 174 tests, all pass (172 before the comment-link fix, 168 after the second review round, 123 after the first, 61 before it) |
+| `npm test` (vitest, offline, no keys) | 7 files, 181 tests, all pass (174 before the final review, 172 before the comment-link fix, 168 after the second review round, 123 after the first, 61 before it) |
 | `.github/workflows/ci.yml` | runs the same lint, typecheck, test and build on every push and PR, then fails if `git diff --exit-code dist` shows `dist/` out of date |
 | `npm run build` (esbuild) | `dist/index.js` (Action, `runs.using: node24`) and `dist/cli.js` |
 | `npm run check:demo` (bad demo PR, recorded snapshot) | 3 findings (ED001, ED005, ED007), exit 1 |
@@ -71,3 +71,13 @@ An independent re-review of `43b71a1`. The 4 new tests (section `R3` in `test/re
 | An invalid `.expdrift.yml` on the base branch was reported as "Flagsmith unreachable" (exit 3) | low | Only Flagsmith API errors are "unreachable" (exit 3); other setup errors exit 2 with their own message. |
 | `expdrift fix` printed lines without scrubbing the API key, and "Applied N fixes" counted fixes in files it refused to write | low | All `fix` output is scrubbed; only written files are listed as fixed and counted. |
 | Docs: "incomplete" headline said only "Flagsmith data could not be read"; README said `snapshot` used the same exit codes as `check`, called ED001's typo match "one-edit" and ED004 always an error | low | Wording now matches the code (coverage gaps and unreadable files, snapshot's own codes, up to two edits, ED004 error/warning). |
+
+## Final review (26 Nov 2026)
+
+A last full pass over `d08a8a1`: fresh clone, `npm ci`, lint, typecheck, tests, build (rebuilt `dist/` was byte-identical to the committed one), action inputs against the code, a secret scan of the whole git history and working tree (no Flagsmith keys, tokens or passwords found), and the Agent Skill token count (SKILL.md recounted with tiktoken: 1,368 `o200k_base`, 1,365 `cl100k_base`, as documented). Probing real code patterns found three gaps, each fixed with tests that fail before the fix:
+
+- ED001: renaming one `trackEvent` call while another call still sent the exact event was not reported, although conversions from that path were lost.
+- ED006: removing `identifier` from a call on a shared client imported from a local module (no SDK import in that file) was not reported.
+- ED007: comparisons on a destructured `const { variant } = ...getExperimentFlag(...)` or `useExperiment(...)` were not checked.
+
+A shallow checkout (missing base/head commit) now fails with a `fetch-depth: 0` hint instead of a bare git error. The example workflow now pins `68c2988`, the reviewed code (it pinned `124a34c`, which predates the comment-link fix).

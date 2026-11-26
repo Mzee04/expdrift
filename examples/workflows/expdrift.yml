@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Mzee04/expdrift@124a34c8028f0552a8f1c9da4a6f5aea90ec101c   # pinned commit; update deliberately, never use ./ or a branch
+      - uses: Mzee04/expdrift@68c2988b7fc973cf5eab582b18e87c93eb281bfa   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Mzee04/expdrift@124a34c8028f0552a8f1c9da4a6f5aea90ec101c   # pinned commit; update deliberately, never use ./ or a branch
+      - uses: Mzee04/expdrift@68c2988b7fc973cf5eab582b18e87c93eb281bfa   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
