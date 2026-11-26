@@ -1,0 +1,17 @@
+# Events stored by self-hosted Flagsmith (Postgres, EXPERIMENTATION_ENABLED) after simulated traffic
+# 1) 60 visitors through examples/demo-shop (base):
+       event        |  feature_name   | events | identities 
+--------------------+-----------------+--------+------------
+ $flag_exposure     | checkout_button |     60 |         60
+ checkout_completed |                 |     20 |         20
+(2 rows)
+
+# 2) then 30 visitors through examples/demo-pr/bad (the drifting PR):
+       event        |  feature_name   | events | identities | sample_identifier 
+--------------------+-----------------+--------+------------+-------------------
+ $flag_exposure     | checkout_button |     90 |         90 | v1
+ checkoutCompleted  |                 |     10 |         10 | v102@example.test
+ checkout_completed |                 |     20 |         20 | v12
+(3 rows)
+
+# The bad PR's conversions arrive as 'checkoutCompleted' keyed by email, so metric 'checkout_completed' (keyed by user id) never counts them. Visitor ids and emails are synthetic (example.test).

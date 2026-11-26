@@ -19,8 +19,9 @@
     "lint": "eslint . && tsc --noEmit",
     "check:demo": "node dist/cli.js check --base-dir examples/demo-pr/base --head-dir examples/demo-pr/head --offline test/fixtures/flagsmith-snapshot.json",
     "selfhosted:up": "bash selfhosted/up.sh",
-    "selfhosted:seed": "node --experimental-strip-types selfhosted/seed.ts",
+    "selfhosted:seed": "node selfhosted/seed.ts",
     "selfhosted:e2e": "bash selfhosted/e2e.sh",
+    "selfhosted:traffic": "bash selfhosted/traffic.sh",
     "selfhosted:down": "bash selfhosted/down.sh"
   },
   "keywords": [

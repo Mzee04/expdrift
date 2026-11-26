@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import Flagsmith from "@flagsmith/nodejs";
+import { Flagsmith } from "@flagsmith/nodejs";
 import { EVENTS, FLAGS } from "./experiments.js";
 
 const apiUrl = process.env.FLAGSMITH_SDK_API_URL || "https://edge.api.flagsmith.com/api/v1/";

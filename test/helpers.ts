@@ -41,7 +41,10 @@ export interface MockCall {
   headers: Record<string, string>;
 }
 
-export function mockFetch(routes: Record<string, unknown | ((n: number) => { status: number; body?: unknown; headers?: Record<string, string> })>) {
+type Responder = (n: number) => { status: number; body?: unknown; headers?: Record<string, string> };
+type JsonBody = Record<string, unknown> | unknown[];
+
+export function mockFetch(routes: Record<string, JsonBody | Responder>) {
   const calls: MockCall[] = [];
   const counts = new Map<string, number>();
   const fetch: FetchLike = async (url, init) => {
