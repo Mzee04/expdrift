@@ -8,6 +8,7 @@ const snapshotSchema = z.object({
   fetchedAt: z.string().optional(),
   source: z.string().optional(),
   warnings: z.array(z.string()).optional(),
+  incomplete: z.array(z.string()).optional(),
   experiments: z.array(
     z.object({
       id: z.number(),
@@ -48,6 +49,7 @@ export class OfflineSource implements ExperimentSource {
       fetchedAt: parsed.fetchedAt ?? new Date().toISOString(),
       source: `${this.name}:${this.#file}`,
       warnings: parsed.warnings ?? [],
+      incomplete: parsed.incomplete ?? [],
       experiments: parsed.experiments.filter((e) => e.status.toLowerCase() === "running"),
     };
   }

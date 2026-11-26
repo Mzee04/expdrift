@@ -1,5 +1,5 @@
 import type { ExperimentSnapshot, RunningExperiment, Variation } from "../types.ts";
-import { GetOnlyClient, type FetchLike } from "./http.ts";
+import { GetOnlyClient, mapLimit, type FetchLike } from "./http.ts";
 import {
   exposuresSchema,
   experimentSchema,
@@ -22,8 +22,13 @@ export interface ApiSourceOptions {
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   maxRequests?: number;
+  /** Requests in flight at once. Default 6. */
+  concurrency?: number;
+  /** Also read exposure counts (display only, one extra request per experiment). Default false. */
   includeExposures?: boolean;
 }
+
+export const DEFAULT_CONCURRENCY = 6;
 
 export const DEFAULT_API_URL = "https://api.flagsmith.com";
 export const DEFAULT_DASHBOARD_URL = "https://app.flagsmith.com";
@@ -48,6 +53,7 @@ export class FlagsmithApiSource implements ExperimentSource {
   async listRunningExperiments(): Promise<ExperimentSnapshot> {
     const env = encodeURIComponent(this.#opts.environmentKey);
     const warnings: string[] = [];
+    const incomplete: string[] = [];
     const items = [];
     let next: string | null = `/api/v1/environments/${env}/experiments/?status=running`;
     while (next) {
@@ -56,47 +62,58 @@ export class FlagsmithApiSource implements ExperimentSource {
       next = page.next ?? null;
     }
 
-    const metricCache = new Map<number, { name: string; event: string | null }>();
-    const experiments: RunningExperiment[] = [];
-    for (const e of items) {
+    // One request per metric id, shared by every experiment that uses it.
+    const metricCache = new Map<number, Promise<{ name: string; event: string | null } | { error: string }>>();
+    const readMetric = (id: number) => {
+      let p = metricCache.get(id);
+      if (!p) {
+        p = this.client
+          .get(`/api/v1/environments/${env}/experiment-metrics/${id}/`)
+          .then((raw) => {
+            const metric = metricSchema.parse(raw);
+            return { name: metric.name, event: metricEvent(metric.definition) };
+          })
+          .catch((err: Error) => ({ error: err.message }));
+        metricCache.set(id, p);
+      }
+      return p;
+    };
+
+    const dash = (this.#opts.dashboardUrl || DEFAULT_DASHBOARD_URL).replace(/\/+$/, "");
+    const experiments = await mapLimit(items, this.#opts.concurrency ?? DEFAULT_CONCURRENCY, async (e): Promise<RunningExperiment> => {
       let options: MvOption[] = e.feature.multivariate_options;
       if (this.#opts.projectId) {
         try {
-          const raw = await this.client.get(
-            `/api/v1/projects/${encodeURIComponent(String(this.#opts.projectId))}/features/${e.feature.id}/mv-options/`,
-          );
-          const list = Array.isArray(raw) ? raw : pageSchema(mvOptionSchema).parse(raw).results;
-          options = list.map((o) => mvOptionSchema.parse(o));
+          options = await this.#readAllOptions(e.feature.id);
         } catch (err) {
-          warnings.push(`Could not read variations for flag ${e.feature.name}: ${(err as Error).message}`);
+          incomplete.push(`Could not read the variations of flag ${e.feature.name} (${(err as Error).message}), so variation keys were not checked against the live list.`);
         }
       }
       const variations: Variation[] = options.map((o) => ({ id: o.id, key: o.key ?? null, value: mvValue(o) }));
 
       const metrics = [];
       for (const m of e.metrics) {
-        let cached = metricCache.get(m.metric);
-        if (!cached) {
-          const metric = metricSchema.parse(await this.client.get(`/api/v1/environments/${env}/experiment-metrics/${m.metric}/`));
-          cached = { name: metric.name, event: metricEvent(metric.definition) };
-          metricCache.set(m.metric, cached);
-          if (!cached.event) warnings.push(`Unknown metric definition for metric "${metric.name}" (id ${metric.id})`);
+        const r = await readMetric(m.metric);
+        if ("error" in r) {
+          incomplete.push(`Could not read metric ${m.metric} of experiment "${e.name}" (${r.error}).`);
+          metrics.push({ id: m.metric, name: m.metric_name ?? `metric ${m.metric}`, event: null, definitionUnknown: true });
+          continue;
         }
-        metrics.push({ id: m.metric, name: cached.name, event: cached.event, definitionUnknown: cached.event === null });
+        if (!r.event) incomplete.push(`Unknown metric definition for metric "${r.name}" (id ${m.metric}) of experiment "${e.name}", so its event name was not checked.`);
+        metrics.push({ id: m.metric, name: r.name, event: r.event, definitionUnknown: r.event === null });
       }
 
       let exposures: number | null = null;
-      if (this.#opts.includeExposures !== false) {
+      if (this.#opts.includeExposures) {
         try {
           const ex = exposuresSchema.parse(await this.client.get(`/api/v1/environments/${env}/experiments/${e.id}/exposures/`));
           exposures = totalExposures(ex.exposures?.payload ?? null);
         } catch {
-          exposures = null;
+          exposures = null; // display only; never affects the result
         }
       }
 
-      const dash = (this.#opts.dashboardUrl || DEFAULT_DASHBOARD_URL).replace(/\/+$/, "");
-      experiments.push({
+      return {
         id: e.id,
         name: e.name,
         status: e.status.toLowerCase(),
@@ -111,10 +128,27 @@ export class FlagsmithApiSource implements ExperimentSource {
         metrics,
         exposures,
         dashboardUrl: this.#opts.projectId
-          ? `${dash}/project/${this.#opts.projectId}/environment/${this.#opts.environmentKey}/experiments/${e.id}`
+          ? `${dash}/project/${encodeURIComponent(String(this.#opts.projectId))}/environment/${env}/experiments/${e.id}`
           : null,
-      });
+      };
+    });
+    return { fetchedAt: new Date().toISOString(), source: this.name, experiments, warnings, incomplete: [...new Set(incomplete)] };
+  }
+
+  /** Reads every variation of a flag, following pagination (same-origin only, enforced by the client). */
+  async #readAllOptions(featureId: number): Promise<MvOption[]> {
+    const out: MvOption[] = [];
+    let next: string | null = `/api/v1/projects/${encodeURIComponent(String(this.#opts.projectId))}/features/${featureId}/mv-options/`;
+    while (next) {
+      const raw = await this.client.get(next);
+      if (Array.isArray(raw)) {
+        out.push(...raw.map((o) => mvOptionSchema.parse(o)));
+        break;
+      }
+      const page = pageSchema(mvOptionSchema).parse(raw);
+      out.push(...page.results);
+      next = page.next ?? null;
     }
-    return { fetchedAt: new Date().toISOString(), source: this.name, experiments, warnings };
+    return out;
   }
 }
