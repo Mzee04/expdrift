@@ -3,17 +3,20 @@
  * reviewer's probe turned into an assertion: it failed on the reviewed code and passes now.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { run, type ActionContext, type ActionCore } from "../src/action.ts";
+import { applyFixes } from "../src/apply.ts";
+import { parseConfig } from "../src/config.ts";
+import { writeFixSafely } from "../src/fswrite.ts";
 import { main } from "../src/cli.ts";
 import { analyze, exitCodeFor, FlagsmithConfigError } from "../src/engine.ts";
 import { FlagsmithApiSource } from "../src/flagsmith/api.ts";
 import { GetOnlyClient, type FetchLike } from "../src/flagsmith/http.ts";
 import { FlagsmithApiError, type ExperimentSource } from "../src/flagsmith/source.ts";
-import { octokitApi, type GitHubApi } from "../src/github.ts";
+import { FixBranchConflictError, octokitApi, type GitHubApi } from "../src/github.ts";
 import { renderMarkdown } from "../src/report/markdown.ts";
 import { applySuggestions, mergeSuggestions } from "../src/report/suggestions.ts";
 import { replaceLiteral } from "../src/rules/index.ts";
@@ -115,10 +118,10 @@ describe("#2a fail-open defaults", () => {
     const r = scan({ "node_modules/x/a.ts": NODE(expo), "dist/a.js": NODE(expo), "vendor/a.ts": NODE(expo), "test/fixtures/a.ts": NODE(expo), "src/a.test.ts": NODE(expo) }, "exclude: []");
     expect(r.files).toEqual([]);
   });
-  it("warns when a running experiment's flag and event appear in no scanned file", async () => {
+  it("reports when a running experiment's flag and event appear in no scanned file (as incomplete reasons since R2-3)", async () => {
     const r = await analyze({ source: src([experiment()]), base: new MemoryTree({ "src/other.ts": "export const x = 1;" }), head: new MemoryTree({ "src/other.ts": "export const x = 2;" }) });
-    expect(r.warnings.join("\n")).toMatch(/flag checkout_button appears in no scanned file/);
-    expect(r.warnings.join("\n")).toMatch(/metric event checkout_completed appears in no scanned file/);
+    expect(r.incompleteReasons.join("\n")).toMatch(/flag checkout_button appears in no scanned file/);
+    expect(r.incompleteReasons.join("\n")).toMatch(/metric event checkout_completed appears in no scanned file/);
   });
 });
 
@@ -380,6 +383,7 @@ function fakeOctokit(opts: { refExists?: boolean; openPr?: boolean; modes?: Reco
         return {};
       }),
       updateRef: rec("updateRef", () => ({})),
+      getRef: rec("getRef", () => ({ data: { object: { sha: "abc" } } })),
     },
     pulls: {
       list: rec("list", () => ({ data: opts.openPr ? [{ number: 12, html_url: "https://github.com/o/r/pull/12" }] : [] })),
@@ -392,11 +396,11 @@ function fakeOctokit(opts: { refExists?: boolean; openPr?: boolean; modes?: Reco
 const fixArgs = (files: Record<string, string>) => ({ baseBranch: "feature/x", parentSha: "abc", newBranch: "expdrift/fix-pr-7-abc1234", files: new Map(Object.entries(files)), title: "t", body: "b", message: "m" });
 
 describe("#10 a second /expdrift apply reuses the branch and PR; errors reply with a comment", () => {
-  it("existing branch: force-updates it and reuses the open fix PR instead of crashing at createRef", async () => {
+  it("existing branch (still at the PR head): fast-forwards it, never forced, and reuses the open fix PR instead of crashing at createRef", async () => {
     const { octokit, calls } = fakeOctokit({ refExists: true, openPr: true });
     const res = await octokitApi(octokit, "o", "r").createFixPullRequest(fixArgs({ "server/index.js": "x" }));
     expect(res).toEqual({ number: 12, url: "https://github.com/o/r/pull/12", reused: true });
-    expect(calls.find((c) => c.name === "updateRef")!.args).toMatchObject({ ref: "heads/expdrift/fix-pr-7-abc1234", sha: "commit2", force: true });
+    expect(calls.find((c) => c.name === "updateRef")!.args).toMatchObject({ ref: "heads/expdrift/fix-pr-7-abc1234", sha: "commit2", force: false });
     expect(calls.some((c) => c.name === "create")).toBe(false);
   });
   it("any failure in the apply path (including the Flagsmith check) becomes a clear PR comment", async () => {
@@ -490,8 +494,10 @@ describe("C: clean / drift / incomplete / unavailable", () => {
     expect(snap.experiments[0]!.flag.variations.map((v) => v.key)).toEqual(["k1", "k2"]);
   });
   it("a variation lookup failure makes the result incomplete, and strict mode fails on it", async () => {
+    // An outage on the variations read (a 404/401/403 there is a misconfiguration instead: see R2-9).
     const { fetch } = mockFetch({
       "/api/v1/environments/env/experiments/?status=running": { count: 1, next: null, results: [{ id: 1, name: "e", status: "running", feature: { id: 3, name: "checkout_button", initial_value: "a", multivariate_options: [] }, metrics: [] }] },
+      "/api/v1/projects/2/features/3/mv-options/": () => ({ status: 503 }),
     });
     const source = new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", projectId: 2, fetch, sleep: noSleep });
     const r = await analyze({ source, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) });
@@ -643,4 +649,422 @@ describe("DeepSeek review: constants and stale suggestions", () => {
 
 describe("browser helper still exported", () => {
   it("BROWSER helper is usable", () => expect(BROWSER("x")).toContain("flagsmith"));
+});
+
+/* ------------------------------------------------------------------------------------------------
+ * Second review round (ChatGPT follow-up on 2ea0ca8, DeepSeek). Each test was run against 2ea0ca8
+ * first and failed there; see docs/TESTING.md.
+ * ---------------------------------------------------------------------------------------------- */
+
+function tipOctokit(tip: { sha: string; parents: string[]; message: string }, opts: { updateFails?: boolean } = {}) {
+  const { octokit, calls } = fakeOctokit({ refExists: true, openPr: false });
+  const rest = octokit.rest as unknown as { git: Record<string, (a: Record<string, unknown>) => Promise<unknown>> };
+  const getCommit = rest.git.getCommit!;
+  rest.git.getCommit = async (a) => (a.commit_sha === tip.sha ? (calls.push({ name: "getCommit", args: a }), { data: { sha: tip.sha, tree: { sha: "tipTree" }, parents: tip.parents.map((sha) => ({ sha })), message: tip.message } }) : getCommit(a));
+  rest.git.getRef = async (a) => (calls.push({ name: "getRef", args: a }), { data: { object: { sha: tip.sha } } });
+  const updateRef = rest.git.updateRef!;
+  rest.git.updateRef = async (a) => {
+    if (opts.updateFails) {
+      calls.push({ name: "updateRef", args: a });
+      throw Object.assign(new Error("Update is not a fast forward"), { status: 422 });
+    }
+    return updateRef(a);
+  };
+  return { octokit, calls };
+}
+
+describe("R2-1 /expdrift apply never force-pushes over human commits", () => {
+  it("existing fix branch whose tip is a human commit: refuses, never calls updateRef", async () => {
+    const { octokit, calls } = tipOctokit({ sha: "human1", parents: ["abc"], message: "my own tweak" });
+    await expect(octokitApi(octokit, "o", "r").createFixPullRequest(fixArgs({ "server/index.js": "x" }))).rejects.toThrow(/not made by ExpDrift/);
+    expect(calls.some((c) => c.name === "updateRef")).toBe(false);
+  });
+  it("existing fix branch with an ExpDrift commit plus a human commit on top: refuses", async () => {
+    const { octokit, calls } = tipOctokit({ sha: "human2", parents: ["expd1"], message: "fixup\n\nExpDrift-Fix: expdrift/fix-pr-7-abc1234" });
+    await expect(octokitApi(octokit, "o", "r").createFixPullRequest(fixArgs({ "server/index.js": "x" }))).rejects.toThrow(/not made by ExpDrift/);
+    expect(calls.some((c) => c.name === "updateRef")).toBe(false);
+  });
+  it("tip is ExpDrift's own commit on the same head: fast-forwards on top of it, never force", async () => {
+    const { octokit, calls } = tipOctokit({ sha: "expd1", parents: ["abc"], message: "m\n\nExpDrift-Fix: expdrift/fix-pr-7-abc1234" });
+    await octokitApi(octokit, "o", "r").createFixPullRequest(fixArgs({ "server/index.js": "x" }));
+    expect(calls.filter((c) => c.name === "createCommit").at(-1)!.args).toMatchObject({ parents: ["expd1"] });
+    expect(calls.find((c) => c.name === "createCommit")!.args.message).toMatch(/ExpDrift-Fix: expdrift\/fix-pr-7-abc1234/);
+    expect(calls.find((c) => c.name === "updateRef")!.args).toMatchObject({ sha: "commit2", force: false });
+  });
+  it("a human push between the check and the update makes the non-forced update fail: refused, not overwritten", async () => {
+    const { octokit } = tipOctokit({ sha: "expd1", parents: ["abc"], message: "m\n\nExpDrift-Fix: expdrift/fix-pr-7-abc1234" }, { updateFails: true });
+    await expect(octokitApi(octokit, "o", "r").createFixPullRequest(fixArgs({ "server/index.js": "x" }))).rejects.toThrow(/moved while ExpDrift was updating it/);
+  });
+  it("the Action turns a refused branch update into a PR reply and pushes nothing", async () => {
+    const api = mockApi({ createFixPullRequest: vi.fn(async () => Promise.reject(new FixBranchConflictError("Branch `expdrift/fix-pr-7-abc1234` has commits not made by ExpDrift"))) });
+    const code = await run({ core: mockCore(), context: applyCtx(), api, source: src([experiment()]), trees: memTrees(goodShop, badShop) });
+    expect(code).toBe(0);
+    expect(api.comments.at(-1)!.body).toMatch(/did not open a fix PR.*not made by ExpDrift/s);
+  });
+});
+
+describe("R2-A apply re-reads the PR head after creating the branch, before opening the PR", () => {
+  it("head moves after the branch is created: no PR is opened, the reply says so", async () => {
+    let n = 0;
+    const getPull = vi.fn(async (num: number) => ({ number: num, head: { sha: n++ < 2 ? "abc1234def" : "fff9999aaa", ref: "feature/x", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } } }));
+    let opened = false;
+    const createFixPullRequest = vi.fn(async (args: { beforeOpen?: () => Promise<void> }) => {
+      await args.beforeOpen?.();
+      opened = true;
+      return { number: 99, url: "https://github.com/o/r/pull/99" };
+    });
+    const api = mockApi({ getPull, createFixPullRequest });
+    await run({ core: mockCore(), context: applyCtx(), api, source: src([experiment()]), trees: memTrees(goodShop, badShop) });
+    expect(opened).toBe(false);
+    expect(getPull).toHaveBeenCalledTimes(3);
+    expect(api.comments.at(-1)!.body).toMatch(/head moved from `abc1234` to `fff9999`/);
+  });
+  it("octokitApi calls beforeOpen after the ref is written and before pulls.create", async () => {
+    const { octokit, calls } = fakeOctokit();
+    await octokitApi(octokit, "o", "r").createFixPullRequest({ ...fixArgs({ "server/index.js": "x" }), beforeOpen: async () => void calls.push({ name: "beforeOpen", args: {} }) });
+    const order = calls.map((c) => c.name);
+    expect(order.indexOf("beforeOpen")).toBeGreaterThan(order.indexOf("createRef"));
+    expect(order.indexOf("beforeOpen")).toBeLessThan(order.indexOf("list"));
+  });
+});
+
+describe("R2-2 / R2-C likely edits never ride along in an auto-applied patch", () => {
+  const line = `flagsmith.trackEvent("checkoutCompleted", { identifier: user.email });`;
+  const mk = (rule: Finding["rule"], confidence: Finding["confidence"], replacement: string): Finding => ({ rule, severity: "error", confidence, experiment: null, file: "a.ts", line: 1, message: "m.", why: "w", key: rule + confidence, suggestion: { file: "a.ts", line: 1, original: line, replacement } });
+  const certain = () => mk("ED001", "certain", line.replace("checkoutCompleted", "checkout_completed"));
+  const likely = () => mk("ED005", "likely", line.replace("user.email", "user.id"));
+  it("mergeSuggestions keeps the certain patch free of the likely edit", () => {
+    const [c, l] = mergeSuggestions([certain(), likely()]);
+    expect(c!.suggestion!.replacement).toBe(line.replace("checkoutCompleted", "checkout_completed"));
+    expect(l!.suggestion!.replacement).toBe(line.replace("user.email", "user.id"));
+  });
+  it("applySuggestions on merged findings applies only the certain edit", () => {
+    const res = applySuggestions(new Map([["a.ts", line]]), mergeSuggestions([certain(), likely()]));
+    expect(res.files.get("a.ts")).toBe(line.replace("checkoutCompleted", "checkout_completed"));
+  });
+  it("manual-only suggestions (suggestion.manual) are never auto-applied either", () => {
+    const f = certain();
+    f.suggestion!.manual = true;
+    const res = applySuggestions(new Map([["a.ts", line]]), [f]);
+    expect(res.applied).toEqual([]);
+    expect(res.skipped[0]!.reason).toBe("likely");
+  });
+  it("applyFixes hands only certain, auto suggestions to applySuggestions", async () => {
+    const report = { status: "drift", findings: mergeSuggestions([certain(), likely()]), unverifiable: [], experiments: [], warnings: [], incompleteReasons: [], suppressed: { count: 0, rules: [] }, checkedAt: "", apiError: false } as const;
+    const createFixPullRequest = vi.fn(async () => ({ number: 99, url: "u" }));
+    const api = mockApi({ getFile: async () => line, createFixPullRequest });
+    const res = await applyFixes({ api, prNumber: 7, commenter: "m", repoFullName: "o/r", analyze: async () => structuredClone(report) as never });
+    expect(res.status).toBe("opened");
+    const files = (createFixPullRequest.mock.calls[0] as unknown as [{ files: Map<string, string> }])[0].files;
+    expect(files.get("a.ts")).toBe(line.replace("checkoutCompleted", "checkout_completed"));
+  });
+});
+
+describe("R2-3 coverage is judged per experiment, and gaps make the result incomplete", () => {
+  const two = [experiment(), experiment({ id: 2, name: "Pricing test", flag: { id: 2, name: "pricing_page", controlValue: "a", variations: [{ id: 2, key: "b", value: "b" }] }, metrics: [{ id: 2, name: "Plan bought", event: "plan_bought", definitionUnknown: false }] })];
+  it("an unrelated dynamic call no longer hides that an experiment is not covered", async () => {
+    const shop = { "src/shop.ts": NODE(`${expo}\n${conv("checkout_completed")}\nflagsmith.trackEvent(name, { identifier: user.id });`) };
+    const r = await analyze({ source: src(two), base: new MemoryTree(shop), head: new MemoryTree(shop) });
+    expect(r.incompleteReasons.join("\n")).toMatch(/pricing_page appears in no scanned file/);
+    expect(r.incompleteReasons.join("\n")).toMatch(/plan_bought appears in no scanned file/);
+    expect(r.incompleteReasons.join("\n")).not.toMatch(/checkout_button/);
+    expect(r.status).toBe("incomplete");
+    expect(exitCodeFor(r, "error", true)).toBe(3);
+  });
+  it("a fully covered repo stays clean", async () => {
+    const r = await analyze({ source: src([experiment()]), base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) });
+    expect(r.status).toBe("clean");
+    expect(r.incompleteReasons).toEqual([]);
+  });
+});
+
+describe("R2-P2 unreadable files are reported as a coverage limitation", () => {
+  it("a listed source file that can't be read is named in the report", async () => {
+    const files = { ...goodShop, "src/broken.ts": "x" };
+    const tree = new MemoryTree(files);
+    const head = { label: "h", list: () => tree.list(), read: (p: string) => (p === "src/broken.ts" ? null : tree.read(p)) };
+    const r = await analyze({ source: src([experiment()]), base: new MemoryTree(files), head });
+    expect([...r.incompleteReasons, ...r.warnings].join("\n")).toMatch(/src\/broken\.ts could not be read/);
+    expect(r.status).toBe("incomplete");
+  });
+});
+
+describe("R2-4 verify.sh fails when a variant is never served or evaluation errors, and cleans up", () => {
+  const verifyDir = join(root, "skills/expdrift-fix/scripts");
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), "expdrift-verify-"));
+    const bin = join(dir, "bin");
+    const tmp = join(dir, "tmp");
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    const fake = [
+      "#!/bin/sh",
+      'case "$1 $2" in',
+      `  "api /api/v1/environments/"*"/experiments/"*) echo '[{"id":1,"name":"e","status":"running","flag":{"id":1,"name":"checkout_button","controlValue":"Checkout"},"metricIds":[1]}]' ;;`,
+      `  "api "*) echo '{"id":1,"name":"m","event":"checkout_completed"}' ;;`,
+      `  "feature variant") echo '[{"id":1,"key":"buy_now","value":"Buy now"}]' ;;`,
+      '  "evaluate "*) case "$FAKE_EVAL" in fail) exit 1 ;; control) echo control ;; *) case "$4" in *[02468]) echo buy_now ;; *) echo control ;; esac ;; esac ;;',
+      "esac",
+    ].join("\n");
+    writeFileSync(join(bin, "flagsmith"), fake, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tmp, FLAGSMITH_ENVIRONMENT: "env", FLAGSMITH_PROJECT: "2", EXPDRIFT: "true" };
+    const before = join(dir, "before.json");
+    execFileSync("bash", [join(verifyDir, "snapshot-from-cli.sh"), before], { env, stdio: "pipe" });
+    return { env, before, tmp };
+  }
+  const verify = (env: NodeJS.ProcessEnv, before: string, evalMode: string) => {
+    try {
+      const out = execFileSync("bash", [join(verifyDir, "verify.sh"), before, "main"], { env: { ...env, FAKE_EVAL: evalMode }, stdio: "pipe", encoding: "utf8" });
+      return { code: 0, out };
+    } catch (err) {
+      const e = err as { status: number; stdout: string };
+      return { code: e.status, out: e.stdout };
+    }
+  };
+  it("exits nonzero when buy_now is never served", () => {
+    const { env, before, tmp } = setup();
+    const r = verify(env, before, "control");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/NOT served.*buy_now/);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+  it("exits nonzero when flagsmith evaluate fails", () => {
+    const { env, before, tmp } = setup();
+    expect(verify(env, before, "fail").code).not.toBe(0);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+  it("exits 0 when control and every key are served, and leaves no temp file", () => {
+    const { env, before, tmp } = setup();
+    const r = verify(env, before, "mixed");
+    expect(r.code).toBe(0);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+});
+
+describe("R2-5 ED005 auto-fix only when exposure and conversion share one function scope", () => {
+  const ed005 = (head: Record<string, string>) => check({}, head).find((x) => x.rule === "ED005")!;
+  it("different files with the same root name: diagnostic only", () => {
+    const f = ed005({ "src/expo.ts": NODE(expo), "src/conv.ts": NODE(conv("checkout_completed", "user.email")) });
+    expect(f.severity).toBe("error");
+    expect(f.suggestion).toBeUndefined();
+    expect(f.message).toMatch(/not provably the same value/);
+  });
+  it("same file, different functions with a parameter of the same name: diagnostic only", () => {
+    const f = ed005({ "src/shop.ts": NODE(`async function a(user) {\n  ${expo}\n}\nfunction b(user) {\n  ${conv("checkout_completed", "user.email")}\n}`) });
+    expect(f.suggestion).toBeUndefined();
+  });
+  it("two private helpers both called only from one scope with the same variable: the fix is offered (the demo's shape)", () => {
+    const helpers = `async function a(user) {\n  ${expo}\n}\nfunction b(user, n) {\n  ${conv("checkout_completed", "user.email")}\n}`;
+    const ok = ed005({ "src/shop.ts": NODE(`${helpers}\nasync function handler(req) {\n  const user = load(req);\n  await a(user);\n  b(user, 1);\n}`) });
+    expect(ok.suggestion?.replacement).toContain("identifier: user.id");
+    const otherVar = ed005({ "src/shop.ts": NODE(`${helpers}\nasync function handler(req) {\n  const user = load(req);\n  const admin = load2(req);\n  await a(user);\n  b(admin, 1);\n}`) });
+    expect(otherVar.suggestion).toBeUndefined();
+    const twoScopes = ed005({ "src/shop.ts": NODE(`${helpers}\nasync function h1(user) { await a(user); }\nfunction h2(user) { b(user, 1); }`) });
+    expect(twoScopes.suggestion).toBeUndefined();
+    const exported = ed005({ "src/shop.ts": NODE(`export ${helpers}\nasync function handler(req) {\n  const user = load(req);\n  await a(user);\n  b(user, 1);\n}`) });
+    expect(exported.suggestion).toBeUndefined();
+  });
+  it("same function: the fix is still offered", () => {
+    const f = ed005({ "src/shop.ts": NODE(`async function a(user) {\n  ${expo}\n  ${conv("checkout_completed", "user.email")}\n}`) });
+    expect(f.suggestion?.replacement).toContain("identifier: user.id");
+  });
+  it("Python: same def gets a fix, different defs do not", () => {
+    const py = (body: string) => check({}, { "app.py": body }).find((x) => x.rule === "ED005");
+    const same = py(`def a(user):\n    flag = flagsmith.get_experiment_flag("checkout_button", user.id)\n    flagsmith.track_event("checkout_completed", identifier=user.email)\n`);
+    expect(same?.suggestion?.replacement).toContain("identifier=user.id");
+    const diff = py(`def a(user):\n    flag = flagsmith.get_experiment_flag("checkout_button", user.id)\n\ndef b(user):\n    flagsmith.track_event("checkout_completed", identifier=user.email)\n`);
+    expect(diff!.suggestion).toBeUndefined();
+  });
+});
+
+describe("R2-6 ED007 suggests a key only when the match is close and unambiguous", () => {
+  const two = experiment({ flag: { id: 1, name: "checkout_button", controlValue: "Checkout", variations: [{ id: 1, key: "buy_now", value: "Buy now" }, { id: 2, key: "buy_new", value: "Buy new" }] } });
+  const ed007 = (expr: string, exps = [experiment()]) => check(goodShop, { "src/shop.ts": NODE(`${expo}\n${conv("checkout_completed")}\nif (${expr}) {}`) }, exps).find((f) => f.rule === "ED007")!;
+  it("an unrelated literal gets no suggestion", () => {
+    const f = ed007(`flag.variant === "treatment_b"`);
+    expect(f.suggestion).toBeUndefined();
+  });
+  it("a separator/case-only difference stays an automatic fix (the demo's buynow)", () => {
+    const f = ed007(`flag.variant === "buynow"`);
+    expect(f.suggestion?.replacement).toContain(`"buy_now"`);
+    expect(f.suggestion?.manual).toBeFalsy();
+  });
+  it("a small typo is suggested as manual-only", () => {
+    const f = ed007(`flag.variant === "buy_nwo"`);
+    expect(f.suggestion?.replacement).toContain(`"buy_now"`);
+    expect(f.suggestion?.manual).toBe(true);
+  });
+  it("two equally close keys: no suggestion", () => {
+    expect(ed007(`flag.variant === "buy_nzw"`, [two]).suggestion).toBeUndefined();
+  });
+});
+
+describe("R2-7 optional fail-closed policy for fork PRs", () => {
+  const fork: ActionContext = { ...prContext, payload: { pull_request: { ...prContext.payload.pull_request!, head: { sha: "x", repo: { full_name: "someone/r" } } } } };
+  it("fork-pr-policy: fail makes an unverified fork PR fail the check", async () => {
+    const core = mockCore({ "flagsmith-api-key": "", "fork-pr-policy": "fail" });
+    expect(await run({ core, context: fork, api: mockApi() })).toBe(3);
+    expect(core.outputs.status).toBe("skipped");
+    expect(core.failed.join()).toMatch(/fork/);
+  });
+  it("default stays neutral (skip)", async () => {
+    const core = mockCore({ "flagsmith-api-key": "" });
+    expect(await run({ core, context: fork, api: mockApi() })).toBe(0);
+  });
+  it("an invalid value is a config error", async () => {
+    const core = mockCore({ "fork-pr-policy": "maybe" });
+    expect(await run({ core, context: prContext, api: mockApi(), source: src([experiment()]), trees: memTrees(goodShop, goodShop) })).toBe(2);
+  });
+});
+
+describe("R2-8 the client never follows redirects and refuses plain http to remote hosts", () => {
+  it("passes redirect: manual and treats a 3xx as misconfiguration", async () => {
+    const inits: { redirect?: string }[] = [];
+    const fetch: FetchLike = async (_u, init) => (inits.push(init as { redirect?: string }), { status: 302, headers: { get: (k: string) => (k === "location" ? "https://evil.example/x" : null) }, json: async () => ({}) });
+    const c = new GetOnlyClient({ baseUrl: "https://api.flagsmith.com", apiKey: "k", fetch, sleep: noSleep });
+    await expect(c.get("/a")).rejects.toMatchObject({ kind: "config", message: expect.stringMatching(/redirect/i) });
+    expect(inits[0]!.redirect).toBe("manual");
+  });
+  it("refuses http:// to a remote host before sending anything", async () => {
+    const { fetch, calls } = mockFetch({ "/a": { ok: 1 } });
+    const c = new GetOnlyClient({ baseUrl: "http://flagsmith.example.com", apiKey: "k", fetch, sleep: noSleep });
+    await expect(c.get("/a")).rejects.toMatchObject({ kind: "config", message: expect.stringMatching(/https/) });
+    expect(calls).toEqual([]);
+  });
+  it("allows http:// for localhost, 127.0.0.1, ::1, host.docker.internal and compose service names", async () => {
+    for (const base of ["http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000", "http://host.docker.internal:8000", "http://flagsmith:8000"]) {
+      const { fetch } = mockFetch({ "/a": { ok: 1 } });
+      expect(await new GetOnlyClient({ baseUrl: base, apiKey: "k", fetch, sleep: noSleep }).get("/a")).toEqual({ ok: 1 });
+    }
+  });
+});
+
+describe("R2-9 auth/config errors on metric and variation reads fail the check", () => {
+  const list = { count: 1, next: null, results: [{ id: 1, name: "e", status: "running", feature: { id: 3, name: "checkout_button", initial_value: "a", multivariate_options: [] }, metrics: [{ metric: 5 }] }] };
+  it("a 403 on a metric read is a misconfiguration, not an incomplete pass", async () => {
+    const { fetch } = mockFetch({ "/api/v1/environments/env/experiments/?status=running": list, "/api/v1/environments/env/experiment-metrics/5/": () => ({ status: 403 }) });
+    const source = new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", fetch, sleep: noSleep });
+    await expect(analyze({ source, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) })).rejects.toBeInstanceOf(FlagsmithConfigError);
+  });
+  it("a 404 on the variations read (wrong project id) is a misconfiguration", async () => {
+    const { fetch } = mockFetch({ "/api/v1/environments/env/experiments/?status=running": { ...list, results: [{ ...list.results[0], metrics: [] }] } });
+    const source = new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", projectId: 2, fetch, sleep: noSleep });
+    await expect(analyze({ source, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) })).rejects.toBeInstanceOf(FlagsmithConfigError);
+  });
+  it("an outage on a metric read still only makes the result incomplete", async () => {
+    const { fetch } = mockFetch({ "/api/v1/environments/env/experiments/?status=running": list, "/api/v1/environments/env/experiment-metrics/5/": () => ({ status: 503 }) });
+    const source = new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", fetch, sleep: noSleep });
+    const r = await analyze({ source, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) });
+    expect(r.status).toBe("incomplete");
+  });
+});
+
+describe("R2-B hitting the request cap fails the check by default", () => {
+  it("cap hit while reading variations: exit 3 even without strict mode", async () => {
+    const { fetch } = mockFetch(manyExperiments(40) as never);
+    const source = new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", projectId: 2, fetch, sleep: noSleep, maxRequests: 20 });
+    const r = await analyze({ source, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) });
+    expect(r.limitReached).toBe(true);
+    expect(exitCodeFor(r, "error")).toBe(3);
+    const core = mockCore();
+    expect(await run({ core, context: prContext, api: mockApi(), source: new FlagsmithApiSource({ apiKey: "k", environmentKey: "env", projectId: 2, fetch, sleep: noSleep, maxRequests: 20 }), trees: memTrees(goodShop, goodShop) })).toBe(3);
+  });
+  it("cap hit on the experiment list itself: exit 3 even without strict mode", async () => {
+    const capped: ExperimentSource = { name: "x", listRunningExperiments: async () => Promise.reject(new FlagsmithApiError("Request cap of 1 reached", null, "limit")) };
+    const r = await analyze({ source: capped, base: new MemoryTree(goodShop), head: new MemoryTree(goodShop) });
+    expect(exitCodeFor(r, "error")).toBe(3);
+  });
+});
+
+describe("R2-10 CLI snapshot and fix honour incomplete results", () => {
+  const incompleteSnap = () => {
+    const dir = mkdtempSync(join(tmpdir(), "expdrift-snap-"));
+    const snap = JSON.parse(readFileSync(join(root, "test/fixtures/flagsmith-snapshot.json"), "utf8"));
+    snap.incomplete = ["Could not read the variations of flag checkout_button (timeout)."];
+    const file = join(dir, "snap.json");
+    writeFileSync(file, JSON.stringify(snap));
+    return file;
+  };
+  const io = (out: string[]) => ({ out: (s: string) => void out.push(s), err: (s: string) => void out.push(s), env: {}, cwd: root });
+  it("snapshot --fail-on-api-error exits 3 on an incomplete snapshot", async () => {
+    const out: string[] = [];
+    expect(await main(["snapshot", "--offline", incompleteSnap(), "--output", join(mkdtempSync(join(tmpdir(), "o-")), "s.json"), "--fail-on-api-error"], io(out))).toBe(3);
+  });
+  it("snapshot: an outage exits 3, a misconfiguration exits 2", async () => {
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+      const env = { FLAGSMITH_API_KEY: "k", FLAGSMITH_ENVIRONMENT_KEY: "e" };
+      const o: string[] = [];
+      const outage = new Promise<number>((res) => res(main(["snapshot"], { ...io(o), env })));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await vi.runAllTimersAsync();
+      expect(await outage).toBe(3);
+      vi.useRealTimers();
+      globalThis.fetch = (async () => new Response("{}", { status: 401 })) as typeof fetch;
+      expect(await main(["snapshot"], { ...io(o), env })).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      globalThis.fetch = realFetch;
+    }
+  });
+  it("fix --yes refuses to write when the result is incomplete, and exits 3", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "expdrift-fixinc-"));
+    cpSync(join(root, "examples/demo-pr/bad"), dir, { recursive: true });
+    const before = readFileSync(join(dir, "server/index.js"), "utf8");
+    const out: string[] = [];
+    const code = await main(["fix", "--base-dir", join(root, "examples/demo-shop"), "--head-dir", dir, "--offline", incompleteSnap(), "--yes"], io(out));
+    expect(code).toBe(3);
+    expect(readFileSync(join(dir, "server/index.js"), "utf8")).toBe(before);
+    expect(out.join("\n")).toMatch(/incomplete/i);
+  });
+  it("/expdrift apply refuses on an incomplete result", async () => {
+    const r = await applyFixes({ api: mockApi(), prNumber: 7, commenter: "m", repoFullName: "o/r", analyze: async () => ({ ...(await analyze({ source: src([experiment()], { incomplete: ["x"] }), base: new MemoryTree(goodShop), head: new MemoryTree(badShop) })) }) });
+    expect(r.status).toBe("refused");
+  });
+});
+
+describe("R2-P2 local fixes re-check the file right before writing", () => {
+  it("refuses a path that became a symlink, a path outside the root, and a file that changed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "expdrift-write-"));
+    const outside = mkdtempSync(join(tmpdir(), "expdrift-out-"));
+    writeFileSync(join(outside, "t.js"), "a\n");
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src", "a.js"), "a\n");
+    symlinkSync(join(outside, "t.js"), join(dir, "src", "l.js"));
+    expect(() => writeFixSafely(dir, "src/l.js", "b\n", "a\n")).toThrow(/symlink/);
+    expect(() => writeFixSafely(dir, "../x.js", "b\n", "a\n")).toThrow(/outside/);
+    expect(() => writeFixSafely(dir, "src/a.js", "b\n", "changed\n")).toThrow(/changed/);
+    writeFixSafely(dir, "src/a.js", "b\n", "a\n");
+    expect(readFileSync(join(dir, "src", "a.js"), "utf8")).toBe("b\n");
+    expect(readFileSync(join(outside, "t.js"), "utf8")).toBe("a\n");
+  });
+});
+
+describe("R2-P2 inline suggestions dedupe only against ExpDrift's own review comments", () => {
+  it("a human comment carrying the marker does not suppress the suggestion", async () => {
+    const api = mockApi();
+    const first = mockApi();
+    await run({ core: mockCore(), context: prContext, api: first, source: src([experiment()]), trees: memTrees(goodShop, badShop) });
+    const body = ((first.createReviewComment as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: string }).body;
+    api.listReviewComments = async () => [{ id: 1, body, user: { login: "mallory", type: "User" } }];
+    await run({ core: mockCore(), context: prContext, api, source: src([experiment()]), trees: memTrees(goodShop, badShop) });
+    expect(api.createReviewComment).toHaveBeenCalled();
+    const own = mockApi();
+    own.listReviewComments = async () => [{ id: 1, body, user: { login: "github-actions[bot]", type: "Bot" } }];
+    await run({ core: mockCore(), context: prContext, api: own, source: src([experiment()]), trees: memTrees(goodShop, badShop) });
+    expect(own.createReviewComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("R2-D unsupported glob syntax in .expdrift.yml is reported", () => {
+  it("[abc] and extglob patterns produce a warning naming the pattern", async () => {
+    const cfg = { ".expdrift.yml": "include: ['src/[ab]/**', '!(legacy)/**', 'src/**']\n" };
+    const r = await analyze({ source: src([experiment()]), base: new MemoryTree({ ...goodShop, ...cfg }), head: new MemoryTree({ ...goodShop, ...cfg }) });
+    expect(r.warnings.join("\n")).toMatch(/src\/\[ab\]\/\*\* uses glob syntax ExpDrift does not support/);
+    expect(r.warnings.join("\n")).toMatch(/!\(legacy\)/);
+  });
+  it("supported syntax (**, *, ?, {a,b}) produces no warning", () => {
+    expect(parseConfig("include: ['src/**/*.{ts,js}', 'a?.py']\n").warnings).toEqual([]);
+  });
 });
