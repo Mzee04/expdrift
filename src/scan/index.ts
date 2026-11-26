@@ -1,0 +1,26 @@
+import { parseConfig, shouldScan, type ExpDriftConfig } from "../config.ts";
+import type { FileTree } from "../tree.ts";
+import type { ScanResult } from "../types.ts";
+import { scanPythonFile } from "./py-scanner.ts";
+import { collectConstants, parse, scanTsFile, type ExportTable } from "./ts-scanner.ts";
+
+export function loadConfig(tree: FileTree): ExpDriftConfig {
+  return parseConfig(tree.read(".expdrift.yml") ?? tree.read(".expdrift.yaml"));
+}
+
+export function scanTree(tree: FileTree, cfg: ExpDriftConfig): ScanResult {
+  const files = tree.list().filter((f) => shouldScan(f, cfg));
+  const table: ExportTable = new Map();
+  const texts = new Map<string, string>();
+  for (const f of files) {
+    const text = tree.read(f);
+    if (text === null) continue;
+    texts.set(f, text);
+    if (!f.endsWith(".py")) table.set(f, collectConstants(parse(f, text)).exported);
+  }
+  const calls = [];
+  for (const [f, text] of texts) {
+    calls.push(...(f.endsWith(".py") ? scanPythonFile(f, text) : scanTsFile(f, text, cfg, table)));
+  }
+  return { files: [...texts.keys()], calls };
+}

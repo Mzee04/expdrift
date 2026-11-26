@@ -1,0 +1,23 @@
+{
+  "fetchedAt": "2026-11-26T09:00:00.000Z",
+  "source": "recorded fixture (matches the self-hosted seed in selfhosted/seed.ts)",
+  "warnings": [],
+  "experiments": [
+    {
+      "id": 1,
+      "name": "Checkout button test",
+      "status": "running",
+      "hypothesis": "A 'Buy now' button lifts completed checkouts",
+      "startedAt": "2026-11-26T08:50:00.000Z",
+      "flag": {
+        "id": 1,
+        "name": "checkout_button",
+        "controlValue": "Checkout",
+        "variations": [{ "id": 1, "key": "buy_now", "value": "Buy now" }]
+      },
+      "metrics": [{ "id": 1, "name": "Checkout completed", "event": "checkout_completed", "definitionUnknown": false }],
+      "exposures": null,
+      "dashboardUrl": null
+    }
+  ]
+}
