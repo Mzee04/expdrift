@@ -18,9 +18,13 @@ export function scanTree(tree: FileTree, cfg: ExpDriftConfig): ScanResult {
   tree.preload?.(files);
   const table: ExportTable = new Map();
   const texts = new Map<string, string>();
+  const unreadable: string[] = [];
   for (const f of files) {
     const text = tree.read(f);
-    if (text === null) continue;
+    if (text === null) {
+      unreadable.push(f);
+      continue;
+    }
     texts.set(f, text);
     if (!f.endsWith(".py")) table.set(f, collectConstants(parse(f, text)).exported);
   }
@@ -28,5 +32,6 @@ export function scanTree(tree: FileTree, cfg: ExpDriftConfig): ScanResult {
   for (const [f, text] of texts) {
     calls.push(...(f.endsWith(".py") ? scanPythonFile(f, text) : scanTsFile(f, text, cfg, table)));
   }
-  return { files: [...texts.keys()], calls };
+  const skipped = (tree.skipped?.() ?? []).filter((f) => shouldScan(f, cfg));
+  return { files: [...texts.keys()], calls, ...(unreadable.length ? { unreadable } : {}), ...(skipped.length ? { skipped } : {}) };
 }

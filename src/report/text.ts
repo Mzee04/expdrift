@@ -30,7 +30,7 @@ export function renderBrief(r: Report): string {
   if (r.status === "incomplete" || r.incompleteReasons.length) out.push(`WARN incomplete ${r.incompleteReasons.length} reason(s)`);
   for (const f of r.findings) {
     const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "flagsmith-config";
-    const tail = f.suggestion && f.confidence !== "likely" ? `fix: ${f.suggestion.replacement.trim()}` : `manual: ${f.message.split(". ")[0]}`;
+    const tail = f.suggestion && f.confidence !== "likely" && !f.suggestion.manual ? `fix: ${f.suggestion.replacement.trim()}` : `manual: ${f.message.split(". ")[0]}`;
     out.push(`${f.rule} ${f.severity === "error" ? "E" : "W"} ${where} | ${tail}`);
   }
   for (const c of r.unverifiable) out.push(`UNVERIFIABLE ${c.file}:${c.line} ${c.method}(${c.nameExpr ?? "?"})`);

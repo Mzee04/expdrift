@@ -97,9 +97,28 @@ export function maskPython(text: string): string {
   return out.join("");
 }
 
+/**
+ * The enclosing `def` of a line (by its line number), or the module, judged by indentation on the
+ * masked text (so strings and comments don't count). Classes and other blocks are walked through.
+ */
+function pythonScope(file: string, maskedLines: string[], line: number): string {
+  const indent = (l: string) => l.length - l.trimStart().length;
+  let min = indent(maskedLines[line - 1] ?? "");
+  for (let i = line - 2; i >= 0 && min > 0; i--) {
+    const l = maskedLines[i] ?? "";
+    if (!l.trim()) continue;
+    const ind = indent(l);
+    if (ind >= min) continue;
+    if (/^\s*(?:async\s+)?def\s/.test(l)) return `${file}#L${i + 1}`;
+    min = ind;
+  }
+  return `${file}#module`;
+}
+
 export function scanPythonFile(file: string, text: string): CallSite[] {
   const lines = text.split(/\r?\n/);
   const masked = maskPython(text);
+  const maskedLines = masked.split(/\r?\n/);
   const consts = new Map<string, string>();
   const aliases = new Map<string, string>();
   const flagVars = new Map<string, string | null>();
@@ -159,6 +178,7 @@ export function scanPythonFile(file: string, text: string): CallSite[] {
       lineText,
       literal,
       identifiedBefore: false,
+      scope: pythonScope(file, maskedLines, line),
     });
     const assign = /([A-Za-z_]\w*)\s*=\s*(?:await\s+)?[\w.]*$/.exec(text.slice(text.lastIndexOf("\n", m.index!) + 1, m.index!));
     if (method === "get_experiment_flag" && assign) flagVars.set(assign[1]!, name);

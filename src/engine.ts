@@ -27,7 +27,7 @@ export async function analyze(opts: AnalyzeOptions): Promise<Report> {
   // adding ignore:/include:/exclude: entries to its own .expdrift.yml.
   const config = loadConfig(opts.base);
   const checkedAt = new Date().toISOString();
-  const configWarnings: string[] = [];
+  const configWarnings: string[] = [...config.warnings];
   if (readConfigText(opts.head) !== readConfigText(opts.base)) {
     configWarnings.push("This PR changes .expdrift.yml. ExpDrift used the base branch's config; the change takes effect after it is merged.");
   }
@@ -61,6 +61,7 @@ export async function analyze(opts: AnalyzeOptions): Promise<Report> {
         suppressed: NO_SUPPRESSED,
         checkedAt,
         apiError: false,
+        limitReached: true,
       };
     }
     // 401/403/404, a refused redirect, a non-JSON or unexpected response: a setup problem, so fail.
@@ -73,35 +74,58 @@ export async function analyze(opts: AnalyzeOptions): Promise<Report> {
   const read = (t: FileTree, files: string[]) => new Map(files.map((f) => [f, t.read(f)] as const));
   const changed = changedFilesBetween(read(opts.base, base.files), read(opts.head, head.files));
   const { findings, unverifiable, suppressed } = diffFindings({ experiments, base, head, changedFiles: changed, config });
-  const warnings = [...snap.warnings, ...configWarnings, ...coverageWarnings(experiments, base, head)];
-  const incompleteReasons = snap.incomplete ?? [];
-  const status = findings.length ? "drift" : incompleteReasons.length ? "incomplete" : "clean";
-  return { status, findings, unverifiable, experiments, warnings, incompleteReasons, suppressed, checkedAt, apiError: false };
+  const warnings = [...snap.warnings, ...configWarnings, ...scanLimitWarnings(base, "base"), ...scanLimitWarnings(head, "head")];
+  const incompleteReasons = [...(snap.incomplete ?? []), ...coverageGaps(experiments, base, head), ...unreadableReasons(head)];
+  const limitReached = !!snap.limitReached;
+  const status = findings.length ? "drift" : incompleteReasons.length || limitReached ? "incomplete" : "clean";
+  return { status, findings, unverifiable, experiments, warnings, incompleteReasons, suppressed, checkedAt, apiError: false, ...(limitReached ? { limitReached } : {}) };
 }
 
 /**
- * Fail-open guard: a running experiment whose flag or metric event appears in no scanned file means
- * ExpDrift is probably not looking at the code that feeds it (include/exclude too narrow, or a wrapper
- * that needs an alias). Say so instead of reporting a quiet "clean".
+ * Fail-open guard, judged per running experiment: a flag or metric event that appears in no scanned
+ * file means ExpDrift is probably not looking at the code that feeds it (include/exclude too narrow,
+ * a wrapper that needs an alias, or the experiment lives in another repo). Each gap makes the result
+ * incomplete, so strict mode never reports it as clean. Calls with names ExpDrift could not resolve
+ * are mentioned (they might be the missing name) but no longer hide the gap.
  */
-export function coverageWarnings(experiments: RunningExperiment[], base: ScanResult, head: ScanResult): string[] {
+export function coverageGaps(experiments: RunningExperiment[], base: ScanResult, head: ScanResult): string[] {
   const out: string[] = [];
   // A name seen in base or head is covered (if the PR removed it, ED001/ED003 report that instead).
   const calls = [...base.calls, ...head.calls];
   const names = new Set(calls.filter((c) => !c.dynamic && c.name).map((c) => c.name!));
   const flags = new Set(calls.filter((c) => c.kind === "compare" && c.flag).map((c) => c.flag!));
-  const anyDynamic = calls.some((c) => c.dynamic);
-  if (anyDynamic) return out; // a dynamic name could be any of them; those sites are listed as unverifiable
+  const dynamicIn = (kind: "exposure" | "track") => head.calls.filter((c) => c.dynamic && c.kind === kind).length;
+  const maybe = (n: number, what: string) => (n ? ` ${n} ${what} ${n === 1 ? "call uses a name" : "calls use names"} ExpDrift could not resolve (listed as unverifiable); check whether one of them sends it.` : "");
   for (const e of experiments) {
     if (!names.has(e.flag.name) && !flags.has(e.flag.name)) {
-      out.push(`Running experiment "${e.name}": flag ${e.flag.name} appears in no scanned file (${head.files.length} scanned). Check include/exclude in .expdrift.yml or add a wrapper alias.`);
+      out.push(
+        `Running experiment "${e.name}": flag ${e.flag.name} appears in no scanned file (${head.files.length} scanned), so it was not checked. Check include/exclude in .expdrift.yml or add a wrapper alias.` +
+          maybe(dynamicIn("exposure"), "exposure"),
+      );
     }
     for (const m of e.metrics) {
       if (m.event && !names.has(m.event)) {
-        out.push(`Running experiment "${e.name}": metric event ${m.event} appears in no scanned file. Check include/exclude in .expdrift.yml or add a wrapper alias.`);
+        out.push(`Running experiment "${e.name}": metric event ${m.event} appears in no scanned file, so it was not checked. Check include/exclude in .expdrift.yml or add a wrapper alias.` + maybe(dynamicIn("track"), "trackEvent"));
       }
     }
   }
+  return out;
+}
+
+/** Source files of the PR head that were listed but could not be read: the scan did not see them. */
+function unreadableReasons(head: ScanResult): string[] {
+  const u = head.unreadable ?? [];
+  if (!u.length) return [];
+  if (u.length === 1) return [`${u[0]} could not be read, so it was not scanned.`];
+  return [`${u.length} source files could not be read, so they were not scanned: ${u.slice(0, 10).join(", ")}${u.length > 10 ? `, and ${u.length - 10} more` : ""}.`];
+}
+
+/** Files left out of the scan for safety (symlinks pointing outside the repo) or unreadable in base. */
+function scanLimitWarnings(scan: ScanResult, side: "base" | "head"): string[] {
+  const out: string[] = [];
+  const skipped = scan.skipped ?? [];
+  if (skipped.length) out.push(`Skipped ${skipped.length} symlinked source ${skipped.length === 1 ? "file" : "files"} in the ${side} tree that ${skipped.length === 1 ? "points" : "point"} outside the repo: ${skipped.slice(0, 10).join(", ")}${skipped.length > 10 ? ", ..." : ""}.`);
+  if (side === "base" && scan.unreadable?.length) out.push(`${scan.unreadable.length} base-branch source ${scan.unreadable.length === 1 ? "file" : "files"} could not be read: ${scan.unreadable.slice(0, 10).join(", ")}.`);
   return out;
 }
 
@@ -114,12 +138,16 @@ export function parseFailOn(value: string | undefined | null): FailOn {
   return v as FailOn;
 }
 
-/** 0 pass, 1 findings at or above failOn, 3 strict mode and the result is incomplete or unavailable. */
+/**
+ * 0 pass, 1 findings at or above failOn, 3 the request cap was hit (always), or strict mode and the
+ * result is incomplete or unavailable.
+ */
 export function exitCodeFor(report: Report, failOn: FailOn, strict = false): number {
   if (failOn !== "never") {
     const hit = report.findings.some((f) => f.severity === "error" || (failOn === "warning" && f.severity === "warning"));
     if (hit) return 1;
   }
+  if (report.limitReached) return 3;
   if (strict && (report.status === "incomplete" || report.status === "unavailable" || report.incompleteReasons.length)) return 3;
   return 0;
 }

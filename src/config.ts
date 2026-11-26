@@ -52,6 +52,8 @@ export interface ExpDriftConfig {
   exclude: string[];
   aliases: { trackEvent: string[]; getExperimentFlag: string[]; trackExposureEvent: string[]; identify: string[] };
   ignore: { rule: string; file?: string | undefined; experiment?: string | undefined; reason: string }[];
+  /** Problems found in the config file (unsupported glob syntax). Shown as warnings in the report. */
+  warnings: string[];
 }
 
 export function defaultConfig(): ExpDriftConfig {
@@ -60,6 +62,7 @@ export function defaultConfig(): ExpDriftConfig {
     exclude: [...DEFAULT_EXCLUDE],
     aliases: { trackEvent: [], getExperimentFlag: [], trackExposureEvent: [], identify: [] },
     ignore: [],
+    warnings: [],
   };
 }
 
@@ -77,10 +80,27 @@ export function parseConfig(text: string | null | undefined): ExpDriftConfig {
       identify: raw.aliases?.identify ?? [],
     },
     ignore: raw.ignore ?? [],
+    warnings: [...(raw.include ?? []), ...(raw.exclude ?? []), ...(raw.ignore ?? []).flatMap((i) => (i.file ? [i.file] : []))].flatMap((g) => {
+      const why = unsupportedGlob(g);
+      return why ? [`.expdrift.yml: ${g} uses glob syntax ExpDrift does not support (${why}). Supported: **, *, ? and {a,b}; the pattern is matched literally otherwise.`] : [];
+    }),
   };
 }
 
-/** Minimal glob matcher: `**`, `*`, `?` and `{a,b}`. */
+/** Why a glob uses syntax the matcher below does not implement, or null if it is supported. */
+export function unsupportedGlob(glob: string): string | null {
+  if (/[[\]]/.test(glob)) return "character classes like [abc]";
+  if (/[!@+*?]\(/.test(glob)) return "extglob patterns like !(x) or @(a|b)";
+  if (glob.startsWith("!")) return "negation with a leading !; use exclude instead";
+  if (/\{[^}]*\{/.test(glob)) return "nested {a,{b,c}} braces";
+  return null;
+}
+
+/**
+ * Minimal glob matcher: `**`, `*`, `?` and `{a,b}` (one level, no nesting). Character classes
+ * (`[abc]`), extglobs (`!(x)`, `@(a|b)`) and leading-`!` negation are not supported: such characters
+ * are matched literally, and parseConfig reports them as warnings.
+ */
 export function globToRegExp(glob: string): RegExp {
   let re = "";
   for (let i = 0; i < glob.length; i++) {

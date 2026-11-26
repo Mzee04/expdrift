@@ -1,5 +1,5 @@
 import ts from "typescript";
-import type { CallSite, Sdk } from "../types.ts";
+import type { CallSite, ScopeFunction, Sdk } from "../types.ts";
 import type { ExpDriftConfig } from "../config.ts";
 
 export type ExportTable = Map<string, Map<string, string>>;
@@ -261,6 +261,51 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
     return { line: s.line + 1, startCol: s.character, endCol: e.character, quote: text[n.getStart(sf)] ?? '"' };
   };
 
+  /** The enclosing function (by its start offset), or the module. */
+  const enclosingFn = (node: ts.Node): ts.SignatureDeclaration | null => {
+    for (let n: ts.Node | undefined = node.parent; n; n = n.parent) if (ts.isFunctionLike(n)) return n;
+    return null;
+  };
+  const scopeOf = (node: ts.Node): string => {
+    const fn = enclosingFn(node);
+    return fn ? `${file}#${fn.getStart(sf)}` : `${file}#module`;
+  };
+
+  // Named module-level functions (`function f(user) {}` / `const f = (user) => {}`) and every reference to them.
+  const fns = new Map<string, { node: ts.SignatureDeclaration; info: ScopeFunction }>();
+  for (const stmt of sf.statements) {
+    const exported = !!(ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+    const add = (name: string, fn: ts.SignatureDeclaration) => {
+      const params = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : ""));
+      fns.set(name, { node: fn, info: { params, escapes: exported, calls: [] } });
+    };
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) add(stmt.name.text, stmt);
+    if (ts.isVariableStatement(stmt) && stmt.declarationList.flags & ts.NodeFlags.Const) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) add(d.name.text, d.initializer);
+      }
+    }
+  }
+  if (fns.size) {
+    const refs = (node: ts.Node) => {
+      if (ts.isIdentifier(node) && fns.has(node.text)) {
+        const f = fns.get(node.text)!;
+        const p = node.parent;
+        const isDecl = (ts.isFunctionDeclaration(p) || ts.isVariableDeclaration(p)) && p.name === node;
+        if (ts.isCallExpression(p) && p.expression === node) f.info.calls.push({ scope: scopeOf(p), args: p.arguments.map((a) => exprText(a, sf)) });
+        else if (!isDecl) f.info.escapes = true;
+      }
+      ts.forEachChild(node, refs);
+    };
+    refs(sf);
+  }
+  const scopeFnOf = (node: ts.Node): ScopeFunction | undefined => {
+    const fn = enclosingFn(node);
+    if (!fn) return undefined;
+    for (const f of fns.values()) if (f.node === fn) return f.info;
+    return undefined;
+  };
+
   const visit = (node: ts.Node) => {
     // aliases and flag variables
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
@@ -281,7 +326,7 @@ export function scanTsFile(file: string, text: string, cfg: ExpDriftConfig, tabl
       const kind = info && classify(info.full, info.method);
       if (info && kind) {
         const p = pos(node);
-        const base = { file, line: p.line + 1, column: p.character + 1, method: info.method, lineText: lines[p.line] ?? "" };
+        const base = { file, line: p.line + 1, column: p.character + 1, method: info.method, lineText: lines[p.line] ?? "", scope: scopeOf(node), scopeFn: scopeFnOf(node) };
         const isWrapper = [cfg.aliases.trackEvent, cfg.aliases.getExperimentFlag, cfg.aliases.trackExposureEvent, cfg.aliases.identify].some((l) => l.includes(info.full));
         if (kind === "identify") {
           const arg = node.arguments[0];

@@ -1,6 +1,6 @@
 import type { CallSite, Finding, RunningExperiment, RuleId, ScanResult, Suggestion } from "../types.ts";
 import { RULES } from "./catalog.ts";
-import { closest, code, escapeForQuote, nearKind, normIdentity, rootIdentifier } from "./util.ts";
+import { closestMatch, code, escapeForQuote, nearKind, normIdentity, rootIdentifier } from "./util.ts";
 
 export interface RuleContext {
   experiments: RunningExperiment[];
@@ -241,6 +241,26 @@ function identityPairs(e: RunningExperiment, scan: ScanResult, known: Set<string
   return { expo, conv };
 }
 
+/**
+ * True when `root` provably names the same value at both call sites: they are in the same function,
+ * or they are in two module-private functions of the same file that take `root` as a parameter and
+ * are only ever called directly, all from one scope, with the same variable for that parameter
+ * (`buttonFor(user)` and `checkout(user, 42)` in one request handler).
+ */
+export function sameValueInScope(a: CallSite, b: CallSite, root: string): boolean {
+  if (a.scope && a.scope === b.scope) return true;
+  if (a.file !== b.file || !a.scopeFn || !b.scopeFn) return false;
+  const fa = a.scopeFn;
+  const fb = b.scopeFn;
+  if (fa.escapes || fb.escapes || !fa.calls.length || !fb.calls.length) return false;
+  const ia = fa.params.indexOf(root);
+  const ib = fb.params.indexOf(root);
+  if (ia < 0 || ib < 0) return false;
+  const uses = [...fa.calls.map((c) => ({ scope: c.scope, arg: c.args[ia] })), ...fb.calls.map((c) => ({ scope: c.scope, arg: c.args[ib] }))];
+  const first = uses[0]!;
+  return !!first.arg && /^[A-Za-z_$][\w$]*$/.test(first.arg) && uses.every((u) => u.scope === first.scope && u.arg === first.arg);
+}
+
 export function ed005(ctx: RuleContext): Finding[] {
   const out: Finding[] = [];
   for (const e of ctx.experiments) {
@@ -249,20 +269,24 @@ export function ed005(ctx: RuleContext): Finding[] {
     const expoIds = [...new Set(expo.map((x) => x.identity))];
     for (const c of conv) {
       if (expoIds.includes(c.identity)) continue;
-      const x = expo[0]!;
+      // Prefer an exposure in the same function as the conversion.
+      const x = expo.find((e) => e.site.scope && e.site.scope === c.site.scope) ?? expo.find((e) => e.site.file === c.site.file) ?? expo[0]!;
       const certain = c.resolved && x.resolved;
       let suggestion: Suggestion | undefined;
       let scopeNote = "";
       const raw = c.site.identifier ?? "";
       const want = x.site.identifier ?? x.identity;
       if (certain && raw && c.site.lineText.split(raw).length === 2 && expoIds.length === 1) {
-        // Only offer the swap when the exposure's root variable is provably in scope at the conversion:
-        // the conversion's own identifier expression already uses that same root (user.email -> user.id).
+        // Only offer the swap when the exposure's variable is provably the same value at the conversion:
+        // the same root (user.email -> user.id) AND the same enclosing function in the same file.
+        // `user` in two different functions or files can be two different objects.
         const wantRoot = rootIdentifier(want);
-        if (wantRoot && wantRoot === rootIdentifier(raw)) {
-          suggestion = { file: c.site.file, line: c.site.line, original: c.site.lineText, replacement: c.site.lineText.replace(raw, want) };
-        } else {
+        if (!wantRoot || wantRoot !== rootIdentifier(raw)) {
           scopeNote = ` No automatic fix: ${code(wantRoot ?? want)} is not provably in scope at this call, so pass the same identity by hand.`;
+        } else if (!sameValueInScope(c.site, x.site, wantRoot)) {
+          scopeNote = ` No automatic fix: the exposure is in a different ${c.site.file === x.site.file ? "function" : "file"} and ExpDrift could not prove ${code(wantRoot)} there is the same value as here (not provably the same value), so pass the same identity by hand.`;
+        } else {
+          suggestion = { file: c.site.file, line: c.site.line, original: c.site.lineText, replacement: c.site.lineText.replace(raw, want) };
         }
       }
       out.push(
@@ -356,23 +380,25 @@ export function ed007(ctx: RuleContext): Finding[] {
     const e = ctx.experiments.find((x) => x.flag.name === c.flag);
     if (!e) continue;
     let validShown: string[];
-    let suggestion: Suggestion | undefined;
+    let best: { value: string; kind: "fold" | "edit" } | null;
     if (c.property === "variant") {
       // `.variant` is the variation KEY (or "control"): validate against keys only.
       const keys = ["control", ...e.flag.variations.map((v) => v.key).filter((k): k is string => !!k)];
       if ((c.literalType ?? "string") === "string" && keys.includes(c.name)) continue;
       validShown = keys.map((k) => code(JSON.stringify(k)));
-      const best = (c.literalType ?? "string") === "string" ? closest(c.name, keys) : null;
-      suggestion = best ? replaceLiteral(c, best) : undefined;
+      best = (c.literalType ?? "string") === "string" ? closestMatch(c.name, keys) : null;
     } else {
       // `.value` is the served VALUE: validate against the control value and variation values only, keeping types.
       const values = [e.flag.controlValue, ...e.flag.variations.map((v) => v.value)].filter((v): v is Scalar => v !== null && v !== undefined);
       if (values.some((v) => valueMatches(v, c))) continue;
       validShown = values.map((v) => code(JSON.stringify(v)));
       const sameTypeStrings = values.filter((v): v is string => typeof v === "string");
-      const best = (c.literalType ?? "string") === "string" && sameTypeStrings.length ? closest(c.name, sameTypeStrings) : null;
-      suggestion = best ? replaceLiteral(c, best) : undefined;
+      best = (c.literalType ?? "string") === "string" && sameTypeStrings.length ? closestMatch(c.name, sameTypeStrings) : null;
     }
+    // Only a case/separator-only difference is applied automatically; a nearby typo is offered for
+    // review; anything else (or a tie between two options) gets no suggestion.
+    const suggestion = best ? replaceLiteral(c, best.value) : undefined;
+    if (suggestion && best!.kind === "edit") suggestion.manual = true;
     const shown = c.literalType && c.literalType !== "string" ? c.name : JSON.stringify(c.name);
     out.push(
       finding(
@@ -381,7 +407,8 @@ export function ed007(ctx: RuleContext): Finding[] {
           experiment: expRef(e),
           file: c.file,
           line: c.line,
-          message: `${code(`${c.property} ${c.strict === false ? "==" : "==="} ${shown}`)} matches no ${c.property === "variant" ? "variation key" : "served value"} of ${code(e.flag.name)} (valid: ${validShown.join(", ")}). This branch never runs.`,
+          message: `${code(`${c.property} ${c.strict === false ? "==" : "==="} ${shown}`)} matches no ${c.property === "variant" ? "variation key" : "served value"} of ${code(e.flag.name)} (valid: ${validShown.join(", ")}). This branch never runs.` +
+            (suggestion?.manual ? ` ${code(best!.value)} is the nearest option but not a certain match, so review the suggestion by hand; \`/expdrift apply\` never applies it.` : ""),
           suggestion,
           key: `ED007|${e.id}|${c.file}|${c.property}|${c.literalType ?? "string"}|${c.name}`,
         },

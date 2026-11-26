@@ -1,6 +1,6 @@
 import { RULES } from "../rules/catalog.ts";
 import type { Finding, Report } from "../types.ts";
-import { suggestionBlock, unifiedDiff } from "./suggestions.ts";
+import { isAuto, suggestionBlock, unifiedDiff } from "./suggestions.ts";
 
 export const MARKER = "<!-- expdrift -->";
 
@@ -84,12 +84,14 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
     const fixes = fs.filter((f) => f.suggestion && !opts.inlineSuggestions?.has(`${f.suggestion.file}:${f.suggestion.line}`));
     const byLine = new Map<string, Finding[]>();
     for (const f of fixes) {
-      const k = `${f.suggestion!.file}:${f.suggestion!.line}`;
+      const k = `${f.suggestion!.file}:${f.suggestion!.line}${isAuto(f) ? "" : "|manual"}`;
       byLine.set(k, [...(byLine.get(k) ?? []), f]);
     }
-    for (const [where, group] of byLine) {
+    for (const [key, group] of byLine) {
       const rules = [...new Set(group.map((g) => g.rule))].join(" + ");
-      out.push(`<details><summary>Suggested fix for ${rules} at ${prose(where)}</summary>`, "", unifiedDiff(group[0]!.suggestion!), "", "</details>", "");
+      const where = key.replace(/\|manual$/, "");
+      const label = isAuto(group[0]!) ? "Suggested fix" : "Possible fix, review by hand (never auto-applied)";
+      out.push(`<details><summary>${label} for ${rules} at ${prose(where)}</summary>`, "", unifiedDiff(group[0]!.suggestion!), "", "</details>", "");
     }
   }
   if (r.unverifiable.length) {

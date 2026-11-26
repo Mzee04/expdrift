@@ -9,9 +9,11 @@ export interface FileTree {
   read(path: string): string | null;
   /** Optional hint: these paths are about to be read, so load them in one go. */
   preload?(paths: string[]): void;
+  /** Paths left out of list() on purpose (symlinks pointing outside the root), after list() ran. */
+  skipped?(): string[];
 }
 
-function inside(root: string, p: string): boolean {
+export function inside(root: string, p: string): boolean {
   const rel = relative(root, p);
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel));
 }
@@ -24,6 +26,7 @@ export class DirTree implements FileTree {
   readonly label: string;
   readonly #root: string;
   readonly #realRoot: string;
+  #skipped: string[] = [];
   constructor(root: string) {
     this.#root = root;
     this.#realRoot = realpathSync(root);
@@ -31,6 +34,7 @@ export class DirTree implements FileTree {
   }
   list(): string[] {
     const out: string[] = [];
+    this.#skipped = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         if (name === "node_modules" || name === ".git") continue;
@@ -42,7 +46,10 @@ export class DirTree implements FileTree {
           continue;
         }
         if (st.isSymbolicLink()) {
-          if (!this.#safeTarget(full)) continue;
+          if (!this.#safeTarget(full)) {
+            this.#skipped.push(relative(this.#root, full).split(sep).join("/"));
+            continue;
+          }
           try {
             if (statSync(full).isDirectory()) continue; // never walk into symlinked directories
           } catch {
@@ -55,6 +62,9 @@ export class DirTree implements FileTree {
     };
     walk(this.#root);
     return out.sort();
+  }
+  skipped(): string[] {
+    return [...this.#skipped].sort();
   }
   #safeTarget(full: string): boolean {
     try {

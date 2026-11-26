@@ -7,6 +7,7 @@ export function renderJson(r: Report): string {
       status: r.status,
       checkedAt: r.checkedAt,
       apiError: r.apiError,
+      limitReached: !!r.limitReached,
       incomplete: r.incompleteReasons,
       suppressed: r.suppressed,
       experiments: r.experiments.map((e) => ({ id: e.id, name: e.name, flag: e.flag.name, exposures: e.exposures ?? null })),

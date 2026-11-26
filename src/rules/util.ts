@@ -25,17 +25,25 @@ export function isNearMatch(candidate: string, target: string): boolean {
   return fold(candidate) === fold(target) || levenshtein(candidate, target) <= 2 || levenshtein(fold(candidate), fold(target)) <= 1;
 }
 
-export function closest(target: string, options: string[]): string | null {
-  let best: string | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
-  for (const o of options) {
-    const score = fold(o) === fold(target) ? 0 : levenshtein(target.toLowerCase(), o.toLowerCase());
-    if (score < bestScore) {
-      best = o;
-      bestScore = score;
-    }
-  }
-  return best;
+/**
+ * The option a mistyped literal most likely meant, graded:
+ * - "fold": the only option equal after folding case and separators (buynow -> buy_now). Safe to auto-apply.
+ * - "edit": the single closest option within a small edit distance (at most 2, and at most a third
+ *   of the literal's length). A guess: suggested for review only, never auto-applied.
+ * Returns null when nothing is close enough or when two options are equally close (ambiguous).
+ */
+export function closestMatch(target: string, options: string[]): { value: string; kind: "fold" | "edit" } | null {
+  const uniq = [...new Set(options)];
+  const folded = uniq.filter((o) => fold(o) === fold(target));
+  if (folded.length === 1) return { value: folded[0]!, kind: "fold" };
+  if (folded.length > 1) return null;
+  const scored = uniq.map((o) => ({ o, d: levenshtein(target.toLowerCase(), o.toLowerCase()) })).sort((a, b) => a.d - b.d);
+  const best = scored[0];
+  if (!best) return null;
+  const limit = Math.min(2, Math.floor(target.length / 3));
+  if (best.d === 0 || best.d > limit) return null;
+  if (scored[1] && scored[1].d === best.d) return null;
+  return { value: best.o, kind: "edit" };
 }
 
 export function normIdentity(expr: string): string {

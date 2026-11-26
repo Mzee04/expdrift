@@ -38,8 +38,14 @@ export function applySuggestions(files: Map<string, string>, findings: Finding[]
   const byLine = new Map<string, Finding[]>();
   for (const f of findings) {
     if (!f.suggestion) continue;
-    if (f.confidence === "likely") {
-      skipped.push({ ...f.suggestion, reason: "likely", detail: `${f.rule} is a likely match, not a certain one, so it is never applied automatically. Review it and edit by hand.` });
+    if (!isAuto(f)) {
+      skipped.push({
+        ...f.suggestion,
+        reason: "likely",
+        detail: f.suggestion.manual
+          ? `${f.rule} offers this edit for review only, so it is never applied automatically. Review it and edit by hand.`
+          : `${f.rule} is a likely match, not a certain one, so it is never applied automatically. Review it and edit by hand.`,
+      });
       continue;
     }
     const k = `${f.suggestion.file}:${f.suggestion.line}`;
@@ -72,6 +78,11 @@ export function applySuggestions(files: Map<string, string>, findings: Finding[]
   return { files: out, applied, skipped };
 }
 
+/** A suggestion that may be applied automatically: a certain finding whose suggestion is not marked manual-only. */
+export function isAuto(f: Finding): boolean {
+  return !!f.suggestion && f.confidence !== "likely" && !f.suggestion.manual;
+}
+
 /** The single changed segment between two strings (common prefix and suffix removed). */
 function changedSegment(a: string, b: string): { start: number; endA: number; insert: string } {
   let start = 0;
@@ -90,12 +101,15 @@ function changedSegment(a: string, b: string): { start: number; endA: number; in
  * identifier). GitHub takes one suggestion per line, so non-overlapping edits are merged into one.
  * Overlapping edits are a conflict: the suggestions are removed from every finding involved and
  * the conflict is stated in each message, so nothing is silently dropped.
+ *
+ * Automatic (certain) and manual-only (likely, or `suggestion.manual`) edits are merged in separate
+ * groups, so a likely edit can never ride along inside a patch that `/expdrift apply` applies.
  */
 export function mergeSuggestions(findings: Finding[]): Finding[] {
   const groups = new Map<string, Finding[]>();
   for (const f of findings) {
     if (!f.suggestion) continue;
-    const k = `${f.suggestion.file}:${f.suggestion.line}`;
+    const k = `${f.suggestion.file}:${f.suggestion.line}${isAuto(f) ? "" : " (manual)"}`;
     groups.set(k, [...(groups.get(k) ?? []), f]);
   }
   for (const [where, fs] of groups) {
@@ -109,7 +123,7 @@ export function mergeSuggestions(findings: Finding[]): Finding[] {
       const rules = [...new Set(fs.map((f) => f.rule))].join(" and ");
       for (const f of fs) {
         f.suggestion = undefined;
-        f.message += ` Conflicting fixes: ${rules} suggest overlapping edits to \`${where}\`, so no fix is offered; edit the line by hand.`;
+        f.message += ` Conflicting fixes: ${rules} suggest overlapping edits to \`${where.replace(" (manual)", "")}\`, so no fix is offered; edit the line by hand.`;
       }
       continue;
     }
