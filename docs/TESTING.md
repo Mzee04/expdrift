@@ -5,7 +5,7 @@ Run on 26 Nov 2026 on Linux, Node 24.22.1.
 | Command | Result |
 | --- | --- |
 | `npm run lint` (eslint + `tsc --noEmit`, strict) and `npm run typecheck` | pass, 0 problems |
-| `npm test` (vitest, offline, no keys) | 7 files, 168 tests, all pass (123 after the first review round, 61 before it) |
+| `npm test` (vitest, offline, no keys) | 7 files, 172 tests, all pass (168 after the second review round, 123 after the first, 61 before it) |
 | `.github/workflows/ci.yml` | runs the same lint, typecheck, test and build on every push and PR, then fails if `git diff --exit-code dist` shows `dist/` out of date |
 | `npm run build` (esbuild) | `dist/index.js` (Action, `runs.using: node24`) and `dist/cli.js` |
 | `npm run check:demo` (bad demo PR, recorded snapshot) | 3 findings (ED001, ED005, ED007), exit 1 |
@@ -59,3 +59,15 @@ A follow-up review of commit `2ea0ca8` (ChatGPT) and a DeepSeek review. Every is
 | Unsupported glob syntax silently matched literally (DeepSeek) | Documented; `[abc]`, extglobs, leading `!` and nested braces are listed as warnings in the report. Python scanner limits documented. |
 
 Live runs after the fixes, with `dist/` rebuilt: self-hosted e2e PASS and Cloud e2e PASS (Development environment), same 3 findings on the bad PR and exit 0 on the good PR, also exit 0 on the good PR with `--fail-on-api-error` ([log](evidence/review2-e2e.txt)). `verify.sh` against live self-hosted Flagsmith with the real Flagsmith CLI: `flagsmith: unchanged`, `served checkout_button: control buy_now`, `0E 0W 1exp`, exit 0, no temp files left.
+
+## Third pass (26 Nov 2026)
+
+An independent re-review of `43b71a1`. The 4 new tests (section `R3` in `test/review-fixes.test.ts`) all failed on `43b71a1` and pass now. Lint, typecheck, build and the dist check, both demo PRs, self-hosted e2e and Cloud e2e (Development environment) were re-run green on the result ([log](evidence/review3-e2e.txt)).
+
+| Issue | Severity | Fix |
+| --- | --- | --- |
+| Two different suggestions on one line (for example an ED001 fix and an ED005 review-only edit): GitHub got only the first inline, and the sticky comment dropped the second as "already posted" | medium | Posted suggestions are keyed by line and exact replacement; a second, different one stays in the comment as a diff. |
+| CLI text output printed likely and review-only suggestions as `fix:` | low | Labelled "suggestion (review by hand, never auto-applied)". |
+| An invalid `.expdrift.yml` on the base branch was reported as "Flagsmith unreachable" (exit 3) | low | Only Flagsmith API errors are "unreachable" (exit 3); other setup errors exit 2 with their own message. |
+| `expdrift fix` printed lines without scrubbing the API key, and "Applied N fixes" counted fixes in files it refused to write | low | All `fix` output is scrubbed; only written files are listed as fixed and counted. |
+| Docs: "incomplete" headline said only "Flagsmith data could not be read"; README said `snapshot` used the same exit codes as `check`, called ED001's typo match "one-edit" and ED004 always an error | low | Wording now matches the code (coverage gaps and unreadable files, snapshot's own codes, up to two edits, ED004 error/warning). |
