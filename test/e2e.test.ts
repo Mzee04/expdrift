@@ -47,6 +47,24 @@ describe("demo-shop end to end (offline snapshot)", () => {
     expect(md).not.toMatch(/Api-Key/);
   });
 
+  it("rendered comments never contain a Flagsmith key, even when dashboardUrl includes one", async () => {
+    const envKey = "ser.v3_comment-test-key";
+    const apiKey = "org-admin-api-key-xyz";
+    const report = await analyze({ source: new OfflineSource(snap), base: new DirTree(shop), head: new DirTree(join(root, "examples/demo-pr/bad")) });
+    const poisoned = {
+      ...report,
+      experiments: report.experiments.map((e) => ({
+        ...e,
+        dashboardUrl: `https://app.flagsmith.com/project/56477/environment/${envKey}/experiments/${e.id}?k=${apiKey}`,
+      })),
+    };
+    const md = renderMarkdown(poisoned);
+    expect(md).toContain("### Experiment: Checkout button test");
+    expect(md).not.toContain(envKey);
+    expect(md).not.toContain(apiKey);
+    expect(md).not.toMatch(/\]\(https?:\/\/[^)]*environment\//);
+  });
+
   it("works on git refs and `fix --yes` repairs the working tree so the re-run is clean", async () => {
     const dir = mkdtempSync(join(tmpdir(), "expdrift-e2e-"));
     cpSync(shop, dir, { recursive: true });

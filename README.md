@@ -109,9 +109,9 @@ The full example, including the `/expdrift apply` job, is in [`examples/workflow
 | --- | --- | --- |
 | `flagsmith-api-key` | (required) | Organisation API key, from a secret. Used for GET requests only. |
 | `flagsmith-environment-key` | (required) | Environment whose running experiments are checked. |
-| `flagsmith-project-id` | (required) | Used to read variations (`mv-options`) and build dashboard links. |
+| `flagsmith-project-id` | (required) | Used to read variations (`mv-options`). |
 | `flagsmith-api-url` | `https://api.flagsmith.com` | Set this for self-hosted Flagsmith. |
-| `flagsmith-dashboard-url` | `https://app.flagsmith.com` | For experiment links in the comment. |
+| `flagsmith-dashboard-url` | `https://app.flagsmith.com` | Ignored. Flagsmith dashboard URLs include the environment key, so comments never include those links. |
 | `github-token` | `${{ github.token }}` | To comment on the PR. |
 | `fail-on` | `error` | `error`, `warning` or `never`. Any other value fails the step with a config error (exit 2) instead of silently using a default. |
 | `fail-on-api-error` | `false` | Strict mode. By default a Flagsmith outage (5xx, timeout, network) passes with a warning and an incomplete result passes with its reasons listed, so neither blocks merges. Set `true` to fail on both. Misconfiguration (401, 403, 404 on any read, including metrics and variations; a redirect; `http://` to a remote host) always fails, and so does hitting the per-run request cap (exit 3), because then part of the experiments were never read. |
@@ -146,7 +146,7 @@ npx expdrift explain ED005
 
 (Until ExpDrift is published to npm, use `node dist/cli.js` instead of `npx expdrift`.)
 
-Environment: `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID`, `FLAGSMITH_API_URL`, `FLAGSMITH_DASHBOARD_URL` (see [`.env.example`](.env.example)). `FLAGSMITH_ALLOW_INSECURE_HTTP=true` is the CLI form of `allow-insecure-http`. Exit codes: 0 pass, 1 findings at or above `--fail-on`, 2 config error or Flagsmith misconfiguration (401, 403, 404, a redirect, `http://` to a remote host, wrong environment), 3 the request cap was hit (always), or with `--fail-on-api-error`: Flagsmith unreachable or the result incomplete. `snapshot` exits 2 on misconfiguration and 3 when Flagsmith is unreachable or the cap is hit (always), or when the snapshot is incomplete with `--fail-on-api-error`. `fix --yes` refuses to write anything when the result is incomplete or unavailable (exit 3), and right before writing it re-checks each file is still a regular file inside the directory (not a symlink) with the content it read. With no `--head`, the working tree is checked, so uncommitted edits count.
+Environment: `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID`, `FLAGSMITH_API_URL` (see [`.env.example`](.env.example)). `FLAGSMITH_DASHBOARD_URL` is ignored (Flagsmith dashboard URLs include the environment key, so output never includes those links). `FLAGSMITH_ALLOW_INSECURE_HTTP=true` is the CLI form of `allow-insecure-http`. Exit codes: 0 pass, 1 findings at or above `--fail-on`, 2 config error or Flagsmith misconfiguration (401, 403, 404, a redirect, `http://` to a remote host, wrong environment), 3 the request cap was hit (always), or with `--fail-on-api-error`: Flagsmith unreachable or the result incomplete. `snapshot` exits 2 on misconfiguration and 3 when Flagsmith is unreachable or the cap is hit (always), or when the snapshot is incomplete with `--fail-on-api-error`. `fix --yes` refuses to write anything when the result is incomplete or unavailable (exit 3), and right before writing it re-checks each file is still a regular file inside the directory (not a symlink) with the content it read. With no `--head`, the working tree is checked, so uncommitted edits count.
 
 ### 5. Agent Skill: `expdrift-fix` (Track 4)
 

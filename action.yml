@@ -12,13 +12,13 @@ inputs:
     description: Environment key whose running experiments ExpDrift checks.
     required: true
   flagsmith-project-id:
-    description: Flagsmith project id, used to read variations (mv-options) and build dashboard links.
+    description: Flagsmith project id, used to read variations (mv-options).
     required: true
   flagsmith-api-url:
     description: Management API base URL. Set this for self-hosted Flagsmith, for example https://flagsmith.example.com
     default: https://api.flagsmith.com
   flagsmith-dashboard-url:
-    description: Dashboard base URL for experiment links.
+    description: Ignored. Flagsmith dashboard URLs include the environment key, so comments never include those links.
     default: https://app.flagsmith.com
   github-token:
     description: Token used to comment on the PR.

@@ -9,6 +9,8 @@ async function main(): Promise<void> {
   const { owner, repo } = github.context.repo;
   const apiKey = core.getInput("flagsmith-api-key");
   if (apiKey) core.setSecret(apiKey);
+  const environmentKey = core.getInput("flagsmith-environment-key");
+  if (environmentKey) core.setSecret(environmentKey);
   await run({
     core: {
       getInput: (n) => core.getInput(n),

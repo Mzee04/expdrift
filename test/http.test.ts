@@ -86,7 +86,8 @@ describe("FlagsmithApiSource", () => {
     expect(e.flag).toEqual({ id: 2, name: "checkout_button", controlValue: "Checkout", variations: [{ id: 2, key: "buy_now", value: "Buy now" }] });
     expect(e.metrics[0]).toMatchObject({ event: "checkout_completed", name: "Checkout completed" });
     expect(e.exposures).toBeNull();
-    expect(e.dashboardUrl).toBe(`https://dash/project/2/environment/${env}/experiments/1`);
+    expect(e.dashboardUrl).toBeNull();
+    expect(JSON.stringify(e)).not.toContain(env);
   });
 
   it("parses responses recorded from Flagsmith Cloud (api.flagsmith.com)", async () => {
@@ -109,7 +110,8 @@ describe("FlagsmithApiSource", () => {
     expect(e.status).toBe("running");
     expect(e.flag).toEqual({ id: 305191, name: "checkout_button", controlValue: "Checkout", variations: [{ id: 37104, key: "buy_now", value: "Buy now" }] });
     expect(e.metrics[0]).toMatchObject({ id: 579, event: "checkout_completed", name: "Checkout completed", definitionUnknown: false });
-    expect(e.dashboardUrl).toBe(`https://app.flagsmith.com/project/56477/environment/${env}/experiments/585`);
+    expect(e.dashboardUrl).toBeNull();
+    expect(JSON.stringify(e)).not.toContain(env);
   });
 
   it("reports an unknown metric definition instead of crashing", async () => {

@@ -5,7 +5,7 @@ Run on 26 Nov 2026 on Linux, Node 24.22.1.
 | Command | Result |
 | --- | --- |
 | `npm run lint` (eslint + `tsc --noEmit`, strict) and `npm run typecheck` | pass, 0 problems |
-| `npm test` (vitest, offline, no keys) | 7 files, 172 tests, all pass (168 after the second review round, 123 after the first, 61 before it) |
+| `npm test` (vitest, offline, no keys) | 7 files, 174 tests, all pass (172 before the comment-link fix, 168 after the second review round, 123 after the first, 61 before it) |
 | `.github/workflows/ci.yml` | runs the same lint, typecheck, test and build on every push and PR, then fails if `git diff --exit-code dist` shows `dist/` out of date |
 | `npm run build` (esbuild) | `dist/index.js` (Action, `runs.using: node24`) and `dist/cli.js` |
 | `npm run check:demo` (bad demo PR, recorded snapshot) | 3 findings (ED001, ED005, ED007), exit 1 |

@@ -15,6 +15,7 @@ import { FlagsmithApiError, type ExperimentSource } from "./source.ts";
 
 export interface ApiSourceOptions {
   apiUrl?: string;
+  /** Ignored. Flagsmith dashboard URLs include the environment key, so this is never used. */
   dashboardUrl?: string;
   apiKey: string;
   environmentKey: string;
@@ -33,7 +34,6 @@ export interface ApiSourceOptions {
 export const DEFAULT_CONCURRENCY = 6;
 
 export const DEFAULT_API_URL = "https://api.flagsmith.com";
-export const DEFAULT_DASHBOARD_URL = "https://app.flagsmith.com";
 
 /** Reads running experiments through the Flagsmith Management API. GET requests only. */
 export class FlagsmithApiSource implements ExperimentSource {
@@ -92,7 +92,7 @@ export class FlagsmithApiSource implements ExperimentSource {
       return p;
     };
 
-    const dash = (this.#opts.dashboardUrl || DEFAULT_DASHBOARD_URL).replace(/\/+$/, "");
+    // Flagsmith dashboard URLs put the environment API key in the path, so we never build one.
     const experiments = await mapLimit(items, this.#opts.concurrency ?? DEFAULT_CONCURRENCY, async (e): Promise<RunningExperiment> => {
       let options: MvOption[] = e.feature.multivariate_options;
       if (this.#opts.projectId) {
@@ -140,9 +140,7 @@ export class FlagsmithApiSource implements ExperimentSource {
         },
         metrics,
         exposures,
-        dashboardUrl: this.#opts.projectId
-          ? `${dash}/project/${encodeURIComponent(String(this.#opts.projectId))}/environment/${env}/experiments/${e.id}`
-          : null,
+        dashboardUrl: null,
       };
     });
     return { fetchedAt: new Date().toISOString(), source: this.name, experiments, warnings, incomplete: [...new Set(incomplete)], ...(limitReached ? { limitReached } : {}) };

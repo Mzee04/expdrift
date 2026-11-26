@@ -79,6 +79,33 @@ describe("GitHub Action", () => {
     expect(core.outputs["errors-count"]).toBe(3);
   });
 
+  it("sticky comment never includes Flagsmith keys, even when a dashboard URL contains the environment key", async () => {
+    const envKey = "ser.v3_comment-test-key";
+    const apiKey = "test-key-abcdef";
+    const poisoned: ExperimentSource = {
+      name: "poisoned",
+      listRunningExperiments: async () => {
+        const snap = await source.listRunningExperiments();
+        return {
+          ...snap,
+          experiments: snap.experiments.map((e) => ({
+            ...e,
+            dashboardUrl: `https://app.flagsmith.com/project/2/environment/${envKey}/experiments/${e.id}`,
+          })),
+        };
+      },
+    };
+    const api = mockApi();
+    const core = mockCore({ "flagsmith-environment-key": envKey, "flagsmith-api-key": apiKey });
+    expect(await run({ core, context: prContext, api, source: poisoned, trees })).toBe(1);
+    const body = api.comments[0]!.body;
+    expect(body).toContain("<!-- expdrift -->");
+    expect(body).toContain("Checkout button test");
+    expect(body).not.toContain(envKey);
+    expect(body).not.toContain(apiKey);
+    expect(body).not.toMatch(/\]\(https?:\/\/[^)]*environment\//);
+  });
+
   it("posts inline suggestion blocks only on lines in the diff", async () => {
     const api = mockApi();
     await run({ core: mockCore(), context: prContext, api, source, trees });

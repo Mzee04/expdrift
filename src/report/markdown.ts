@@ -73,8 +73,8 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions = {}): string {
   for (const [k, fs] of byExp) {
     const e = r.experiments.find((x) => String(x.id) === k);
     if (e) {
-      const safeUrl = e.dashboardUrl && /^https?:\/\/[^\s()<>]+$/.test(e.dashboardUrl) ? e.dashboardUrl : null;
-      const name = safeUrl ? `[${prose(e.name)}](${safeUrl})` : prose(e.name);
+      // Never link the name: Flagsmith dashboard URLs include the environment key.
+      const name = prose(e.name);
       const meta = [`flag ${inlineCode(e.flag.name)}`, `status ${prose(e.status)}`];
       if (typeof e.exposures === "number") meta.push(`${e.exposures} exposures so far`);
       out.push(`### Experiment: ${name}`, meta.join(" · "), "");

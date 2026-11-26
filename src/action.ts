@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { applyFixes } from "./apply.ts";
 import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn, type FailOn } from "./engine.ts";
 import { scrub } from "./env.ts";
-import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
+import { DEFAULT_API_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
 import { FlagsmithApiError, type ExperimentSource } from "./flagsmith/source.ts";
 import { commentableLines, isOwnComment, type GitHubApi } from "./github.ts";
 import { renderJson } from "./report/json.ts";
@@ -48,7 +48,6 @@ function inputs(core: ActionCore) {
     environmentKey: core.getInput("flagsmith-environment-key"),
     projectId: core.getInput("flagsmith-project-id"),
     apiUrl: core.getInput("flagsmith-api-url") || DEFAULT_API_URL,
-    dashboardUrl: core.getInput("flagsmith-dashboard-url") || DEFAULT_DASHBOARD_URL,
     failOnRaw: core.getInput("fail-on"),
     failOnApiError: core.getInput("fail-on-api-error") === "true",
     forkPolicyRaw: core.getInput("fork-pr-policy"),
@@ -101,7 +100,7 @@ function defaultTrees(baseSha: string, headSha: string) {
 export async function run(deps: ActionDeps): Promise<number> {
   const { core, context, api } = deps;
   const inp = inputs(core);
-  const secrets = [inp.apiKey];
+  const secrets = [inp.apiKey, inp.environmentKey];
   let failOn: FailOn;
   try {
     failOn = parseFailOn(inp.failOnRaw);
@@ -141,7 +140,6 @@ export async function run(deps: ActionDeps): Promise<number> {
       environmentKey: inp.environmentKey,
       projectId: inp.projectId || null,
       apiUrl: inp.apiUrl,
-      dashboardUrl: inp.dashboardUrl,
       allowInsecureHttp: inp.allowInsecureHttp,
     });
   const makeTrees = deps.trees ?? defaultTrees;

@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { writeFixSafely } from "./fswrite.ts";
 import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn } from "./engine.ts";
 import { loadEnvFile, scrub } from "./env.ts";
-import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
+import { DEFAULT_API_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
 import { OfflineSource } from "./flagsmith/offline.ts";
 import { FlagsmithApiError, type ExperimentSource } from "./flagsmith/source.ts";
 import { renderJson } from "./report/json.ts";
@@ -26,7 +26,7 @@ Usage:
   expdrift explain <ED001..ED009>
 
 Environment: FLAGSMITH_API_KEY, FLAGSMITH_ENVIRONMENT_KEY, FLAGSMITH_PROJECT_ID,
-             FLAGSMITH_API_URL, FLAGSMITH_DASHBOARD_URL
+             FLAGSMITH_API_URL
 
 Exit codes: 0 pass, 1 findings at or above --fail-on, 2 config error or Flagsmith misconfiguration
             (401/403/404, a redirect, http:// to a remote host, wrong environment), 3 the request cap
@@ -78,7 +78,6 @@ function buildSource(flags: Record<string, string | true>, env: Record<string, s
     environmentKey,
     projectId: env.FLAGSMITH_PROJECT_ID || null,
     apiUrl: str(flags, "api-url") ?? (env.FLAGSMITH_API_URL || DEFAULT_API_URL),
-    dashboardUrl: env.FLAGSMITH_DASHBOARD_URL || DEFAULT_DASHBOARD_URL,
     allowInsecureHttp: env.FLAGSMITH_ALLOW_INSECURE_HTTP === "true",
   });
 }
@@ -98,9 +97,13 @@ function trees(flags: Record<string, string | true>, cwd: string): { base: FileT
 export async function main(argv: string[], io: CliIO): Promise<number> {
   const { cmd, pos, flags } = parseArgs(argv);
   let env = { ...io.env };
+  let secrets = [env.FLAGSMITH_API_KEY, env.FLAGSMITH_ENVIRONMENT_KEY];
   try {
     const envFile = str(flags, "env-file");
-    if (envFile) env = { ...env, ...loadEnvFile(envFile) };
+    if (envFile) {
+      env = { ...env, ...loadEnvFile(envFile) };
+      secrets = [env.FLAGSMITH_API_KEY, env.FLAGSMITH_ENVIRONMENT_KEY];
+    }
     switch (cmd) {
       case "explain": {
         const id = (pos[0] ?? "").toUpperCase() as RuleId;
@@ -118,16 +121,16 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         } catch (err) {
           if (!(err instanceof FlagsmithApiError)) throw err;
           if (err.kind === "config") throw new ConfigError(`Flagsmith misconfiguration: ${err.message}`);
-          io.err(scrub(`${err.kind === "limit" ? "Flagsmith request cap hit" : "Flagsmith unreachable"}: ${err.message}`, [env.FLAGSMITH_API_KEY]));
+          io.err(scrub(`${err.kind === "limit" ? "Flagsmith request cap hit" : "Flagsmith unreachable"}: ${err.message}`, secrets));
           return 3;
         }
-        const json = JSON.stringify(snap, null, 2);
+        const json = scrub(JSON.stringify(snap, null, 2), secrets);
         const output = str(flags, "output");
         if (output) {
           writeFileSync(output, json + "\n");
           io.out(`Wrote ${snap.experiments.length} running experiments to ${output}`);
         } else io.out(json);
-        for (const w of snap.incomplete ?? []) io.err(scrub(`incomplete: ${w}`, [env.FLAGSMITH_API_KEY]));
+        for (const w of snap.incomplete ?? []) io.err(scrub(`incomplete: ${w}`, secrets));
         if (snap.limitReached) return 3;
         return strict && snap.incomplete?.length ? 3 : 0;
       }
@@ -148,13 +151,13 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         } catch (err) {
           if (err instanceof FlagsmithConfigError) throw new ConfigError(err.message);
           if (!(err instanceof FlagsmithApiError)) throw err;
-          io.err(scrub(`Flagsmith unreachable: ${err.message}`, [env.FLAGSMITH_API_KEY]));
+          io.err(scrub(`Flagsmith unreachable: ${err.message}`, secrets));
           return 3;
         }
         if (cmd === "fix") {
           if (!headDir) throw new ConfigError("fix edits files, so it needs a directory head (omit --head or pass --head-dir)");
           const incomplete = report.status === "incomplete" || report.status === "unavailable" || report.incompleteReasons.length > 0 || !!report.limitReached;
-          for (const w of report.incompleteReasons) io.err(scrub(`incomplete: ${w}`, [env.FLAGSMITH_API_KEY]));
+          for (const w of report.incompleteReasons) io.err(scrub(`incomplete: ${w}`, secrets));
           if (incomplete && flags.yes) {
             io.err(`Refusing to apply fixes: the check is ${report.status === "unavailable" ? "unavailable" : "incomplete"}, so the suggestions may rest on partial data. Nothing was written. Fix the cause and re-run.`);
             return 3;
@@ -164,7 +167,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
             if (f.suggestion && !files.has(f.suggestion.file)) files.set(f.suggestion.file, head.read(f.suggestion.file) ?? "");
           }
           const res = applySuggestions(files, report.findings);
-          const say = (t: string) => io.out(scrub(t, [env.FLAGSMITH_API_KEY]));
+          const say = (t: string) => io.out(scrub(t, secrets));
           if (!flags.yes) for (const s of res.applied) say(`would fix ${s.file}:${s.line}\n  - ${s.original.trim()}\n  + ${s.replacement.trim()}`);
           for (const s of res.skipped) say(`skipped ${s.file}:${s.line}: ${s.detail}`);
           const manual = report.findings.filter((f) => !f.suggestion);
@@ -179,7 +182,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
                 writeFixSafely(headDir, s.file, res.files.get(s.file)!, files.get(s.file)!);
               } catch (err) {
                 failedFiles.add(s.file);
-                io.err(scrub(`not written: ${(err as Error).message}`, [env.FLAGSMITH_API_KEY]));
+                io.err(scrub(`not written: ${(err as Error).message}`, secrets));
               }
             }
             const done = res.applied.filter((s) => !failedFiles.has(s.file));
@@ -196,7 +199,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           return 0;
         }
         const format = str(flags, "format") ?? "text";
-        const rendered = scrub(format === "json" ? renderJson(report) : format === "markdown" ? renderMarkdown(report) : format === "brief" ? renderBrief(report) : renderText(report), [env.FLAGSMITH_API_KEY]);
+        const rendered = scrub(format === "json" ? renderJson(report) : format === "markdown" ? renderMarkdown(report) : format === "brief" ? renderBrief(report) : renderText(report), secrets);
         const output = str(flags, "output");
         if (output) writeFileSync(output, rendered + "\n");
         io.out(rendered);
@@ -212,7 +215,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         throw new ConfigError(`Unknown command ${cmd}\n\n${HELP}`);
     }
   } catch (err) {
-    io.err(scrub(err instanceof ConfigError ? err.message : `Error: ${(err as Error).message}`, [env.FLAGSMITH_API_KEY]));
+    io.err(scrub(err instanceof ConfigError ? err.message : `Error: ${(err as Error).message}`, secrets));
     return 2;
   }
 }
