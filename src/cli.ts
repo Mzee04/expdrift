@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { writeFileSync } from "node:fs";
-import { analyze, exitCodeFor } from "./engine.ts";
+import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn } from "./engine.ts";
 import { loadEnvFile, scrub } from "./env.ts";
 import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
 import { OfflineSource } from "./flagsmith/offline.ts";
@@ -27,7 +27,9 @@ Usage:
 Environment: FLAGSMITH_API_KEY, FLAGSMITH_ENVIRONMENT_KEY, FLAGSMITH_PROJECT_ID,
              FLAGSMITH_API_URL, FLAGSMITH_DASHBOARD_URL
 
-Exit codes: 0 clean, 1 findings at or above --fail-on, 2 config error, 3 Flagsmith unreachable (with --fail-on-api-error)`;
+Exit codes: 0 pass, 1 findings at or above --fail-on, 2 config error or Flagsmith misconfiguration
+            (401/403/404, wrong environment), 3 with --fail-on-api-error: Flagsmith unreachable or the
+            result is incomplete (variations or metric definitions could not be read, request cap hit)`;
 
 export interface CliIO {
   out: (s: string) => void;
@@ -111,18 +113,25 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           writeFileSync(output, json + "\n");
           io.out(`Wrote ${snap.experiments.length} running experiments to ${output}`);
         } else io.out(json);
+        for (const w of snap.incomplete ?? []) io.err(scrub(`incomplete: ${w}`, [env.FLAGSMITH_API_KEY]));
         return 0;
       }
       case "check":
       case "fix": {
         const source = buildSource(flags, env);
         const { base, head, headDir } = trees(flags, io.cwd);
-        const failOn = (str(flags, "fail-on") ?? "error") as "error" | "warning" | "never";
-        if (!["error", "warning", "never"].includes(failOn)) throw new ConfigError("--fail-on must be error, warning or never");
+        let failOn;
+        try {
+          failOn = parseFailOn(flags["fail-on"] === true ? "" : str(flags, "fail-on"));
+        } catch (err) {
+          throw new ConfigError(`--${(err as Error).message}`);
+        }
+        const strict = !!flags["fail-on-api-error"];
         let report;
         try {
-          report = await analyze({ source, base, head, failOnApiError: !!flags["fail-on-api-error"] });
+          report = await analyze({ source, base, head, failOnApiError: strict });
         } catch (err) {
+          if (err instanceof FlagsmithConfigError) throw new ConfigError(err.message);
           if (!(err instanceof FlagsmithApiError)) throw err;
           io.err(scrub(`Flagsmith unreachable: ${err.message}`, [env.FLAGSMITH_API_KEY]));
           return 3;
@@ -135,7 +144,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           }
           const res = applySuggestions(files, report.findings);
           for (const s of res.applied) io.out(`${flags.yes ? "fixed" : "would fix"} ${s.file}:${s.line}\n  - ${s.original.trim()}\n  + ${s.replacement.trim()}`);
-          for (const s of res.skipped) io.out(`skipped ${s.file}:${s.line} (line changed since the check)`);
+          for (const s of res.skipped) io.out(`skipped ${s.file}:${s.line}: ${s.detail}`);
           const manual = report.findings.filter((f) => !f.suggestion);
           for (const f of manual) io.out(`manual ${f.rule} ${f.file ?? "flagsmith-config"}${f.line ? `:${f.line}` : ""} ${f.message}`);
           if (flags.yes) {
@@ -149,7 +158,7 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         const output = str(flags, "output");
         if (output) writeFileSync(output, rendered + "\n");
         io.out(rendered);
-        return exitCodeFor(report, failOn);
+        return exitCodeFor(report, failOn, strict);
       }
       case undefined:
       case "help":
