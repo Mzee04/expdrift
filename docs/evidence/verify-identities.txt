@@ -1,0 +1,25 @@
+Does skills/expdrift-fix/scripts/verify.sh create identities in Flagsmith? No.
+Checked on 26 Nov 2026, 11:00 to 11:10 WAT (UTC+1), Flagsmith CLI v2.0.0. Keys redacted; none appear here.
+
+`flagsmith evaluate --help` (CLI v2.0.0):
+  --persist   persist the identity and its traits instead of evaluating transiently
+verify.sh never passes --persist.
+
+== Flagsmith Cloud (project 56477, Development environment) ==
+Earlier runs of verify.sh evaluated expdrift-verify-1 .. expdrift-verify-9; a fresh controlled run evaluated
+expdrift-persist-check-1 and -2:
+$ flagsmith evaluate checkout_button --identity expdrift-persist-check-1 --jq '.variant + " " + .reason'
+control TARGETING_MATCH; segment=experiment-585-rollout
+$ flagsmith evaluate checkout_button --identity expdrift-persist-check-2 --jq '.variant + " " + .reason'
+control TARGETING_MATCH; segment=experiment-585-rollout
+
+GET /api/v1/environments/<client-env-key>/edge-identities/ (all pages), 25 s later:
+total 61, matching /persist|verify/: 0
+The 61 are the 60 demo-shop traffic visitors (SDK getExperimentFlag, non-transient, which shows the list
+does pick up new identities) plus one dashboard identity. No expdrift-verify-* or expdrift-persist-check-*.
+
+== Self-hosted Flagsmith v2.295 ==
+After the self-hosted skill replay (verify.sh evaluated expdrift-verify-1, -2):
+GET /api/v1/environments/<client-env-key>/identities/?q=expdrift-verify -> count 0 (90 identities in total, all traffic visitors)
+
+Nothing to clean up: no test identity was created.

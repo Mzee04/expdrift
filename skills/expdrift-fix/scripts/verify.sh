@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Post-fix verification, read-only. Usage: verify.sh <before-snapshot.json> <base-ref>
 # 1) re-reads Flagsmith through the CLI and proves flags/variations/metrics did not change,
-# 2) evaluates the experiment flag for a few throwaway identities (transient, nothing persisted)
-#    to confirm every variant key the code compares against is really served,
+# 2) evaluates the experiment flag for a few throwaway identities to confirm every variant key the
+#    code compares against is really served. Flagsmith CLI v2 evaluates an identity transiently
+#    unless --persist is passed (never pass it here). Checked on 26 Nov 2026: after these runs the
+#    identity lists of Flagsmith Cloud (edge-identities) and self-hosted (identities) contained no
+#    expdrift-verify-* identity. See docs/evidence/verify-identities.txt.
 # 3) re-runs ExpDrift on the fixed tree.
 set -euo pipefail
 before="${1:?before snapshot}"; base="${2:?base ref}"
@@ -19,7 +22,7 @@ node -e 'for (const e of JSON.parse(require("fs").readFileSync(process.argv[1],"
 while read -r flag want; do
   seen=""
   for i in $(seq 1 24); do
-    v="$(flagsmith evaluate "$flag" --identity "expdrift-verify-$i" --jq '.variant // "none"' 2>/dev/null || echo error)"
+    v="$(flagsmith evaluate "$flag" --identity "expdrift-verify-$i" --jq '.variant // "none"' 2>/dev/null || echo error)"   # transient: no --persist
     case " $seen " in *" $v "*) ;; *) seen="$seen $v" ;; esac
     missing=0; for k in $want; do case " $seen " in *" $k "*) ;; *) missing=1 ;; esac; done
     [ "$missing" = 0 ] && break
