@@ -1,0 +1,20 @@
+{
+  "id": 579,
+  "name": "Checkout completed",
+  "description": "",
+  "aggregation": "occurrence",
+  "direction": "up",
+  "definition": {
+    "event": "checkout_completed",
+    "version": 1
+  },
+  "experiments": [
+    {
+      "id": 585,
+      "name": "Checkout button test",
+      "status": "running"
+    }
+  ],
+  "created_at": "2026-11-26T09:13:58.126636Z",
+  "updated_at": "2026-11-26T09:13:58.126645Z"
+}

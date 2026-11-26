@@ -1,0 +1,68 @@
+ExpDrift against Flagsmith Cloud (api.flagsmith.com), live
+Run on 26 Nov 2026, 10:13 to 10:25 WAT (UTC+1), Linux, Node 24.22.1, Flagsmith CLI v2.0.0.
+Keys are redacted: <admin-api-key>, <client-env-key>, <server-key>. No key value is in this file.
+
+== 1. Setup in Flagsmith Cloud (organisation "mzee", project "expdrift-test" id 56477, environment "Development" id 120811) ==
+Same demo experiment as selfhosted/seed.ts, created with the Admin API key (Authorization: Api-Key <admin-api-key>).
+The setup script writes to Flagsmith; ExpDrift itself only sends GET requests.
+
+POST /api/v1/projects/56477/features/                                  -> 201 feature checkout_button id 305191 (MULTIVARIATE, control "Checkout")
+POST /api/v1/projects/56477/features/305191/mv-options/                -> 201 variation id 37104, key buy_now, value "Buy now"
+POST /api/v1/environments/<client-env-key>/experiment-metrics/         -> 201 metric id 579 "Checkout completed", definition {version: 1, event: checkout_completed}
+POST /api/v1/environments/<client-env-key>/experiments/                -> 201 experiment id 585 "Checkout button test", status created
+POST /api/v1/environments/<client-env-key>/experiments/585/start/      -> 200 status running, started 2026-11-26 10:14:10 WAT
+POST /api/v1/environments/<client-env-key>/api-keys/                   -> 201 server-side key id 10615 (for the demo shop; stored outside the repo, not printed)
+
+Cloud vs self-hosted differences seen:
+- Cloud already had a managed event warehouse ("Flagsmith", id 12797) when Experiments was enabled, so no
+  warehouse-connections POST was needed (self-hosted uses the Postgres "flagsmith_database" source).
+- The experiments list response also carries "status_counts"; ExpDrift's parser accepts it (test added).
+- Cloud environments use v2 feature versioning; the experiment rollout is served through a segment
+  "experiment-585-rollout". ExpDrift reads experiments, not feature states, so nothing changed for it.
+
+== 2. cloud/e2e.sh (ExpDrift CLI, live GET reads from Cloud) ==
+== Live experiments read from Flagsmith Cloud (GET only) ==
+Wrote 1 running experiments to <tmp>/live-snapshot.json
+- Checkout button test (id 585): flag checkout_button (id 305191), variations buy_now, metric events checkout_completed, status running
+
+== Bad PR (examples/demo-pr/bad) ==
+server/index.js:27  error  ED001  Event `checkout_completed` was renamed to `checkoutCompleted`. Metric "Checkout completed" only counts `checkout_completed`, so conversions for this experiment stop being recorded.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:27  error  ED005  Conversion `checkoutCompleted` is sent with identity `user.email`, but exposures for `checkout_button` use `user.id` (server/index.js:21). Flagsmith joins them per identity, so these conversions will not be attributed.
+    fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+server/index.js:22  error  ED007  `variant === 'buynow'` matches no variation of `checkout_button` (valid: `control`, `Checkout`, `buy_now`, `Buy now`). This branch never runs.
+    fix: const primary = flag.variant === "buy_now";
+3 errors, 0 warnings
+exit code: 1
+
+== Good PR (examples/demo-pr/good) ==
+ExpDrift: no experiment drift (1 running experiment checked)
+0 errors, 0 warnings
+exit code: 0
+CLOUD E2E: PASS
+
+== 3. Track 4 skill (skills/expdrift-fix) with the Flagsmith CLI pointed at Cloud ==
+Full commands and output: docs/evidence/skill-demo-run-cloud.txt
+  snapshot: 1 running | checkout_button[buy_now] events=checkout_completed
+  detect:   ED001 E server/index.js:27, ED005 E server/index.js:27, ED007 E server/index.js:22 (3E 0W)
+  approval: [human: yes] -> 2 fixes on branch expdrift/fix-feature/checkout-cleanup, tests pass, commit, draft PR command shown (not run)
+  verify:   flagsmith: unchanged | served checkout_button: control buy_now (9 identities) | 0E 0W 1exp
+Tokens (SKILL.md + every command and output): 2,220 (o200k_base) / 2,221 (cl100k_base). See skill-token-count.md.
+
+Bug found and fixed here: the first Cloud run printed "served checkout_button: control" only. The CLI and the
+Edge API agreed (checked identity by identity): the 6 fixed identities expdrift-verify-1..6 all hash into the
+control arm of this experiment. verify.sh now keeps evaluating (up to 24 identities) until control and every
+variation key has been served.
+
+== 4. Simulated traffic through the demo shop (@flagsmith/nodejs, enableEvents: true, SDK defaults = Cloud) ==
+$ cloud/traffic.sh <env-file> good 30
+sent 30 visitors (good app), 10 checkouts; prefix good-23276
+$ cloud/traffic.sh <env-file> bad 30
+sent 30 visitors (bad app), 10 checkouts; prefix bad-20650
+
+GET /api/v1/environments/<client-env-key>/warehouse-connections/ (about 1 minute later):
+{"id":12797,"warehouse_type":"flagsmith","status":"created","name":"Flagsmith","total_events_received":80,"unique_events_count":3,"last_event_received_at":"2026-11-26T09:18:34Z" (10:18:34 WAT)}
+
+80 events = 60 exposures + 10 checkout_completed (good app) + 10 checkoutCompleted (bad app); 3 unique event names.
+So Cloud stored the bad app's renamed event too: no error anywhere, and the metric checkout_completed never counts it.
+That is the silent data loss ExpDrift blocks at PR time. Experiment results were not computed yet (GET .../experiments/585/results/ -> {"results": null}).

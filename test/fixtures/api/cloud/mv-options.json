@@ -1,0 +1,18 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 37104,
+      "uuid": "18c5a2a6-0b00-4172-b989-9938b71ad02c",
+      "type": "unicode",
+      "integer_value": null,
+      "string_value": "Buy now",
+      "boolean_value": null,
+      "default_percentage_allocation": 50,
+      "key": "buy_now",
+      "feature": 305191
+    }
+  ]
+}

@@ -22,7 +22,9 @@
     "selfhosted:seed": "node selfhosted/seed.ts",
     "selfhosted:e2e": "bash selfhosted/e2e.sh",
     "selfhosted:traffic": "bash selfhosted/traffic.sh",
-    "selfhosted:down": "bash selfhosted/down.sh"
+    "selfhosted:down": "bash selfhosted/down.sh",
+    "cloud:e2e": "bash cloud/e2e.sh",
+    "cloud:traffic": "bash cloud/traffic.sh"
   },
   "keywords": [
     "flagsmith",

@@ -14,7 +14,9 @@ Flagsmith Experimentation drops bad data without any error. From the [Flagsmith 
 
 So a PR that renames `checkout_completed` to `checkoutCompleted`, or swaps `user.id` for `user.email` in one call, keeps every test green and breaks an experiment that is already collecting data. Nobody notices until the results page stays flat days later.
 
-We reproduced exactly that on self-hosted Flagsmith ([evidence](docs/evidence/selfhosted-events.txt)): after the "tidy-up" PR, conversions arrive as `checkoutCompleted` keyed by email, and the metric `checkout_completed` (keyed by user id) never counts them.
+We reproduced exactly that on self-hosted Flagsmith ([evidence](docs/evidence/selfhosted-events.txt)) and on Flagsmith Cloud ([evidence](docs/evidence/cloud-e2e.txt)): after the "tidy-up" PR, conversions arrive as `checkoutCompleted` keyed by email, Flagsmith stores them without complaint, and the metric `checkout_completed` (keyed by user id) never counts them.
+
+**Tested live on both Flagsmith Cloud (`api.flagsmith.com`) and self-hosted Flagsmith (official docker-compose v2.295).**
 
 ## What ExpDrift does
 
@@ -63,6 +65,17 @@ npm run selfhosted:down -- -v          # stop and delete the sandbox
 `selfhosted/up.sh` starts Flagsmith's own unmodified `docker-compose.yml` (API, task processor, Postgres, `EXPERIMENTATION_ENABLED=true`) on `http://localhost:8000`, then `selfhosted/seed.ts` creates an organisation, project, environment, the multivariate flag `checkout_button` (control `Checkout`, variation key `buy_now`), a Postgres event store, the metric `checkout_completed` and a running experiment. Credentials go to `selfhosted/.state/selfhosted.env` (git-ignored, never printed). If your Docker uses `sudo`, run `DOCKER="sudo docker" npm run selfhosted:up`.
 
 The demo shop (`examples/demo-shop`) is a tiny Node server using `@flagsmith/nodejs` with `enableEvents: true`. Point it at any Flagsmith with `FLAGSMITH_SDK_API_URL` and `FLAGSMITH_EVENTS_API_URL`.
+
+### 2b. Flagsmith Cloud
+
+Tested live on Flagsmith Cloud too ([log](docs/evidence/cloud-e2e.txt)). Create the same demo experiment in a Cloud project (flag `checkout_button` with variation key `buy_now`, metric event `checkout_completed`, experiment started), put `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY` and `FLAGSMITH_PROJECT_ID` (plus `FLAGSMITH_SERVER_SIDE_KEY` for traffic) in an env file **outside the repo**, then:
+
+```sh
+npm run cloud:e2e -- /path/to/cloud.env            # live GET reads, bad PR exit 1, good PR exit 0
+npm run cloud:traffic -- /path/to/cloud.env bad 30  # optional: demo shop sends events to Cloud with enableEvents
+```
+
+No URL settings are needed for Cloud: ExpDrift, the Flagsmith CLI and `@flagsmith/nodejs` default to it.
 
 ### 3. The GitHub Action
 
@@ -128,7 +141,7 @@ Environment: `FLAGSMITH_API_KEY`, `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJEC
 
 [`skills/expdrift-fix/SKILL.md`](skills/expdrift-fix/SKILL.md) takes a coding agent through the whole repair job with the **Flagsmith CLI**: scope the PR with `git diff | grep`, read the running experiments with `flagsmith api ... --jq` and `flagsmith feature variant list --jq`, run ExpDrift (`--format brief`), propose the diff, **stop for human approval**, apply it on a new branch, run tests, commit, draft the `gh pr create --draft` command, then verify with the CLI that Flagsmith is unchanged (`flagsmith evaluate` shows the served variants) and the re-check is clean. Flagsmith stays read-only throughout; the skill lists the CLI write commands it must never run.
 
-Tested end to end against the self-hosted Flagsmith above: the whole job cost **about 2,230 tokens** (SKILL.md 1,355 + every command and output 873, `o200k_base`). See [`docs/evidence/skill-token-count.md`](docs/evidence/skill-token-count.md) and [`docs/evidence/skill-demo-run.txt`](docs/evidence/skill-demo-run.txt).
+Tested end to end against both Flagsmith Cloud and the self-hosted Flagsmith above: the whole job cost **about 2,220 tokens** on each (SKILL.md 1,355 + every command and output 865 on Cloud, 863 self-hosted, `o200k_base`). See [`docs/evidence/skill-token-count.md`](docs/evidence/skill-token-count.md), [`skill-demo-run-cloud.txt`](docs/evidence/skill-demo-run-cloud.txt) and [`skill-demo-run.txt`](docs/evidence/skill-demo-run.txt).
 
 ## Repo config: `.expdrift.yml` (optional)
 
@@ -169,7 +182,7 @@ All requests are `GET` with `Authorization: Api-Key <key>`:
 - `GET /api/v1/projects/{project}/features/{feature}/mv-options/`: variation keys and values
 - `GET /api/v1/environments/{env}/experiments/{id}/exposures/`: exposures so far, when computed
 
-The HTTP client class exposes only `get()`, and a test fails if it gains any other method or if Flagsmith code issues a non-GET request. It retries 429/5xx with backoff, honours `Retry-After`, and caps requests per run. Response shapes are parsed with `zod` and were checked against live self-hosted Flagsmith v2.295 (recorded in `test/fixtures/api/`).
+The HTTP client class exposes only `get()`, and a test fails if it gains any other method or if Flagsmith code issues a non-GET request. It retries 429/5xx with backoff, honours `Retry-After`, and caps requests per run. Response shapes are parsed with `zod` and were checked against live Flagsmith Cloud and self-hosted Flagsmith v2.295 (recorded in `test/fixtures/api/cloud/` and `test/fixtures/api/`).
 
 Use a dedicated Organisation API key. Flagsmith Organisation API keys are admin keys; key-level RBAC that limits a key to viewing needs a Scale-Up or Enterprise plan. ExpDrift's own code only reads either way.
 
@@ -188,12 +201,12 @@ Use a dedicated Organisation API key. Flagsmith Organisation API keys are admin 
 
 | Judge point | Feature |
 | --- | --- |
-| Self-hosted Flagsmith | Configurable API and dashboard URLs; tested end to end against Flagsmith's official docker-compose (v2.295) with Experimentation enabled ([log](docs/evidence/selfhosted-e2e.txt)). |
+| Self-hosted Flagsmith | Configurable API and dashboard URLs; tested end to end against Flagsmith's official docker-compose (v2.295) with Experimentation enabled ([log](docs/evidence/selfhosted-e2e.txt)); the same build also runs unchanged on Flagsmith Cloud ([log](docs/evidence/cloud-e2e.txt)). |
 | Integrations and plugins | A GitHub Action, a CLI, and an Agent Skill. |
 | Developer tools | Static analysis for TS/JS/React/Python call sites, wrapper aliases, base-vs-head diffing, suggested fixes. |
 | Easy for others to reuse | `npm run selfhosted:up` gives anyone a running experiment in one command; the seed script and demo shop are reusable for any Flagsmith Experimentation tooling. |
 
-**Track 4: Flagsmith Agent Skills**: see the skill section above (whole job, about 2,230 tokens, CLI chained with git, grep, gh and `--jq`, read-only Flagsmith with an approval gate).
+**Track 4: Flagsmith Agent Skills**: see the skill section above (whole job, about 2,220 tokens on Cloud and self-hosted, CLI chained with git, grep, gh and `--jq`, read-only Flagsmith with an approval gate).
 
 ## Prior art and how ExpDrift differs
 

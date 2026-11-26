@@ -47,13 +47,13 @@ $ git diff --stat && npm test --silent 2>&1 | tail -3
 syntax ok
 
 $ git commit -qam "fix: restore Flagsmith experiment event names and identity (ExpDrift)" && git log --oneline -1
-6b79b93 fix: restore Flagsmith experiment event names and identity (ExpDrift)
+7458e51 fix: restore Flagsmith experiment event names and identity (ExpDrift)
 
 $ echo 'gh pr create --draft --base "feature/checkout-cleanup" --head "expdrift/fix-feature/checkout-cleanup" --title "ExpDrift fixes" --body-file .expdrift/pr-body.md'
 gh pr create --draft --base "feature/checkout-cleanup" --head "expdrift/fix-feature/checkout-cleanup" --title "ExpDrift fixes" --body-file .expdrift/pr-body.md
 
 $ $S/scripts/verify.sh .expdrift/before.json "$BASE"
 flagsmith: unchanged (experiments, variations, metrics identical before/after)
-served checkout_button: control buy_now
+served checkout_button: control buy_now (2 identities)
 0E 0W 1exp
 

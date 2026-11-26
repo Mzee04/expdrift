@@ -89,6 +89,29 @@ describe("FlagsmithApiSource", () => {
     expect(e.dashboardUrl).toBe(`https://dash/project/2/environment/${env}/experiments/1`);
   });
 
+  it("parses responses recorded from Flagsmith Cloud (api.flagsmith.com)", async () => {
+    const raw = (await import("./fixtures/api/cloud/experiments.json", { with: { type: "json" } })).default;
+    const metric = (await import("./fixtures/api/cloud/metric.json", { with: { type: "json" } })).default;
+    const mv = (await import("./fixtures/api/cloud/mv-options.json", { with: { type: "json" } })).default;
+    const exposures = (await import("./fixtures/api/cloud/exposures.json", { with: { type: "json" } })).default;
+    const { fetch, calls } = mockFetch({
+      [`/api/v1/environments/${env}/experiments/?status=running`]: raw,
+      [`/api/v1/environments/${env}/experiment-metrics/579/`]: metric,
+      [`/api/v1/projects/56477/features/305191/mv-options/`]: mv,
+      [`/api/v1/environments/${env}/experiments/585/exposures/`]: exposures,
+    });
+    const src = new FlagsmithApiSource({ apiKey: "k", environmentKey: env, projectId: 56477, fetch, sleep: noSleep });
+    const snap = await src.listRunningExperiments();
+    expect(calls.every((c) => c.method === "GET" && c.url.startsWith("https://api.flagsmith.com/api/v1/"))).toBe(true);
+    expect(snap.warnings).toEqual([]);
+    expect(snap.experiments).toHaveLength(1);
+    const e = snap.experiments[0]!;
+    expect(e.status).toBe("running");
+    expect(e.flag).toEqual({ id: 305191, name: "checkout_button", controlValue: "Checkout", variations: [{ id: 37104, key: "buy_now", value: "Buy now" }] });
+    expect(e.metrics[0]).toMatchObject({ id: 579, event: "checkout_completed", name: "Checkout completed", definitionUnknown: false });
+    expect(e.dashboardUrl).toBe(`https://app.flagsmith.com/project/56477/environment/${env}/experiments/585`);
+  });
+
   it("reports an unknown metric definition instead of crashing", async () => {
     const raw = (await import("./fixtures/api/experiments.json", { with: { type: "json" } })).default;
     const { fetch } = mockFetch({

@@ -1,0 +1,59 @@
+$ flagsmith --version
+flagsmith version v2.0.0
+
+$ flagsmith config --jq '{api: .apiUrl.value, env: .environment.value}'
+{"api":"https://api.flagsmith.com","env":"<client-env-key>"}
+
+$ git diff --name-only "$BASE"...HEAD | xargs -r grep -lE 'trackEvent|track_event|getExperimentFlag|get_experiment_flag|useExperiment|trackExposureEvent|identify\(' 2>/dev/null
+server/index.js
+
+$ mkdir -p .expdrift && $S/scripts/snapshot-from-cli.sh .expdrift/before.json
+snapshot: 1 running | checkout_button[buy_now] events=checkout_completed
+
+$ $EXPDRIFT check --base "$BASE" --offline .expdrift/before.json --format brief
+ED001 E server/index.js:27 | fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+ED005 E server/index.js:27 | fix: flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+ED007 E server/index.js:22 | fix: const primary = flag.variant === "buy_now";
+3E 0W 1exp
+
+$ $EXPDRIFT check --base "$BASE" --offline .expdrift/before.json --format markdown > .expdrift/pr-body.md
+$EXPDRIFT fix --base "$BASE" --offline .expdrift/before.json
+would fix server/index.js:27
+  - flagsmith.trackEvent("checkoutCompleted", { identifier: user.email, value: total });
+  + flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+would fix server/index.js:22
+  - const primary = flag.variant === "buynow";
+  + const primary = flag.variant === "buy_now";
+Dry run: 2 fixes ready. Re-run with --yes after a human approves them.
+
+[agent asks: Apply these 2 fixes on a new branch expdrift/fix-feature/checkout-cleanup? Nothing is pushed and Flagsmith is not changed. (yes/no)]
+[human: yes]
+
+$ git switch -c "expdrift/fix-$(git branch --show-current)"
+Switched to a new branch 'expdrift/fix-feature/checkout-cleanup'
+
+$ $EXPDRIFT fix --base "$BASE" --offline .expdrift/before.json --yes
+fixed server/index.js:27
+  - flagsmith.trackEvent("checkoutCompleted", { identifier: user.email, value: total });
+  + flagsmith.trackEvent("checkout_completed", { identifier: user.id, value: total });
+fixed server/index.js:22
+  - const primary = flag.variant === "buynow";
+  + const primary = flag.variant === "buy_now";
+Applied 2 fixes to the working tree. Nothing was committed or pushed, and Flagsmith was not changed.
+
+$ git diff --stat && npm test --silent 2>&1 | tail -3
+ server/index.js | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+syntax ok
+
+$ git commit -qam "fix: restore Flagsmith experiment event names and identity (ExpDrift)" && git log --oneline -1
+1c2dba3 fix: restore Flagsmith experiment event names and identity (ExpDrift)
+
+$ echo 'gh pr create --draft --base "feature/checkout-cleanup" --head "expdrift/fix-feature/checkout-cleanup" --title "ExpDrift fixes" --body-file .expdrift/pr-body.md'
+gh pr create --draft --base "feature/checkout-cleanup" --head "expdrift/fix-feature/checkout-cleanup" --title "ExpDrift fixes" --body-file .expdrift/pr-body.md
+
+$ $S/scripts/verify.sh .expdrift/before.json "$BASE"
+flagsmith: unchanged (experiments, variations, metrics identical before/after)
+served checkout_button: control buy_now (9 identities)
+0E 0W 1exp
+
