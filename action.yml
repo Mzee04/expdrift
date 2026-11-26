@@ -27,7 +27,13 @@ inputs:
     description: "Fail the check on: error | warning | never. Any other value is a config error."
     default: error
   fail-on-api-error:
-    description: Strict mode. Fail when Flagsmith cannot be reached (5xx, timeout, network) or the result is incomplete. Default false, so an outage never blocks merges. 401/403/404 always fail.
+    description: Strict mode. Fail when Flagsmith cannot be reached (5xx, timeout, network) or the result is incomplete (unreadable data, coverage gaps). Default false, so an outage never blocks merges. 401/403/404, redirects, http:// to a remote host and hitting the request cap always fail.
+    default: "false"
+  fork-pr-policy:
+    description: "What a fork PR (no secrets, so nothing can be verified) does: skip (default; neutral pass with status=skipped) or fail (fail-closed: the step fails with exit 3 so the PR can't merge unverified)."
+    default: skip
+  allow-insecure-http:
+    description: Allow a plain http:// flagsmith-api-url on a host that is not local (the API key would travel unencrypted). localhost, 127.x, ::1, host.docker.internal and single-label Docker service names are always allowed.
     default: "false"
   source:
     description: "Where experiments are read from: api (mcp is reserved for a later version)"

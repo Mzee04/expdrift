@@ -3,7 +3,7 @@ export interface GitHubApi {
   listIssueComments(issue: number): Promise<{ id: number; body?: string | null; user?: { login?: string; type?: string } | null }[]>;
   createIssueComment(issue: number, body: string): Promise<{ id: number }>;
   updateIssueComment(id: number, body: string): Promise<void>;
-  listReviewComments(pr: number): Promise<{ id: number; body?: string | null }[]>;
+  listReviewComments(pr: number): Promise<{ id: number; body?: string | null; user?: { login?: string; type?: string } | null }[]>;
   createReviewComment(pr: number, args: { commit_id: string; path: string; line: number; body: string }): Promise<void>;
   listPullFiles(pr: number): Promise<{ filename: string; patch?: string | null }[]>;
   getPull(pr: number): Promise<{
@@ -16,8 +16,11 @@ export interface GitHubApi {
   /** Login of the token's own account, or null when the token can't tell (GITHUB_TOKEN). */
   selfLogin?(): Promise<string | null>;
   /**
-   * Creates (or, if ExpDrift already made it, force-updates) `newBranch` with one commit on top of
-   * `parentSha`, keeping each file's original mode, then opens a PR or reuses the open one.
+   * Creates `newBranch` with one commit on top of `parentSha`, keeping each file's original mode,
+   * then opens a PR or reuses the open one. If the branch already exists it is only moved when its
+   * tip is ExpDrift's own commit directly on `parentSha` (or `parentSha` itself), and then by a
+   * fast-forward, never a force push: a branch with anyone else's commits throws
+   * FixBranchConflictError. `beforeOpen` runs after the branch is written and before the PR is opened.
    */
   createFixPullRequest(args: {
     baseBranch: string;
@@ -27,8 +30,20 @@ export interface GitHubApi {
     title: string;
     body: string;
     message: string;
+    beforeOpen?: () => Promise<void>;
   }): Promise<{ number: number; url: string; reused?: boolean }>;
 }
+
+/** The fix branch has commits ExpDrift did not make (or moved under it), so ExpDrift left it alone. */
+export class FixBranchConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FixBranchConflictError";
+  }
+}
+
+/** Trailer on every commit ExpDrift creates; only commits carrying it for the same branch count as ExpDrift's. */
+export const fixTrailer = (branch: string) => `ExpDrift-Fix: ${branch}`;
 
 export const DEFAULT_BOT_LOGIN = "github-actions[bot]";
 
@@ -104,7 +119,7 @@ export function octokitApi(octokit: any, owner: string, repo: string): GitHubApi
         return null; // GITHUB_TOKEN can't call /user; the caller falls back to github-actions[bot]
       }
     },
-    async createFixPullRequest({ baseBranch, parentSha, newBranch, files, title, body, message }) {
+    async createFixPullRequest({ baseBranch, parentSha, newBranch, files, title, body, message, beforeOpen }) {
       const parent = await rest.git.getCommit({ owner, repo, commit_sha: parentSha });
       const rootTree = parent.data.tree.sha as string;
       const entries = [];
@@ -114,14 +129,38 @@ export function octokitApi(octokit: any, owner: string, repo: string): GitHubApi
         entries.push({ path, mode, type: "blob", content });
       }
       const tree = await rest.git.createTree({ owner, repo, base_tree: rootTree, tree: entries });
-      const commit = await rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [parentSha] });
+      const fullMessage = `${message}\n\n${fixTrailer(newBranch)}`;
+      const commit = await rest.git.createCommit({ owner, repo, message: fullMessage, tree: tree.data.sha, parents: [parentSha] });
       try {
         await rest.git.createRef({ owner, repo, ref: `refs/heads/${newBranch}`, sha: commit.data.sha });
       } catch (err) {
         if ((err as { status?: number }).status !== 422) throw err;
-        // The branch exists from an earlier /expdrift apply on this same head: point it at the new commit.
-        await rest.git.updateRef({ owner, repo, ref: `heads/${newBranch}`, sha: commit.data.sha, force: true });
+        // The branch exists. Only move it if it holds nothing but ExpDrift's own commit for this head.
+        const ref = await rest.git.getRef({ owner, repo, ref: `heads/${newBranch}` });
+        const tip = ref.data.object.sha as string;
+        if (tip !== parentSha) {
+          const tipCommit = await rest.git.getCommit({ owner, repo, commit_sha: tip });
+          const parents = ((tipCommit.data.parents ?? []) as { sha: string }[]).map((p) => p.sha);
+          const ours = parents.length === 1 && parents[0] === parentSha && String(tipCommit.data.message ?? "").split("\n").includes(fixTrailer(newBranch));
+          if (!ours) {
+            throw new FixBranchConflictError(
+              `Branch \`${newBranch}\` has commits not made by ExpDrift (tip ${tip.slice(0, 7)}), so ExpDrift left it unchanged. Merge or delete that branch, then reply /expdrift apply again`,
+            );
+          }
+        }
+        // Same tree, but on top of the current tip so the update is a fast-forward (no force push):
+        // if anyone pushes to the branch between the check above and this update, GitHub rejects it.
+        const ff = tip === parentSha ? commit : await rest.git.createCommit({ owner, repo, message: fullMessage, tree: tree.data.sha, parents: [tip] });
+        try {
+          await rest.git.updateRef({ owner, repo, ref: `heads/${newBranch}`, sha: ff.data.sha, force: false });
+        } catch (e) {
+          if ((e as { status?: number }).status === 422) {
+            throw new FixBranchConflictError(`Branch \`${newBranch}\` moved while ExpDrift was updating it, so ExpDrift left it unchanged. Reply /expdrift apply again`);
+          }
+          throw e;
+        }
       }
+      await beforeOpen?.();
       const open = await rest.pulls.list({ owner, repo, head: `${owner}:${newBranch}`, base: baseBranch, state: "open", per_page: 1 });
       if (open.data.length) return { number: open.data[0].number, url: open.data[0].html_url, reused: true };
       const pr = await rest.pulls.create({ owner, repo, title, body, head: newBranch, base: baseBranch });

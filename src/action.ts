@@ -51,6 +51,8 @@ function inputs(core: ActionCore) {
     dashboardUrl: core.getInput("flagsmith-dashboard-url") || DEFAULT_DASHBOARD_URL,
     failOnRaw: core.getInput("fail-on"),
     failOnApiError: core.getInput("fail-on-api-error") === "true",
+    forkPolicyRaw: core.getInput("fork-pr-policy"),
+    allowInsecureHttp: core.getInput("allow-insecure-http") === "true",
     source: core.getInput("source") || "api",
   };
 }
@@ -68,7 +70,9 @@ async function postInlineSuggestions(api: GitHubApi, pr: number, headSha: string
   const posted = new Set<string>();
   const files = await api.listPullFiles(pr);
   const lines = new Map(files.map((f) => [f.filename, commentableLines(f.patch)]));
-  const existing = (await api.listReviewComments(pr)).map((c) => c.body ?? "");
+  const self = (await api.selfLogin?.()) ?? null;
+  // Only ExpDrift's own review comments count as "already posted": anyone can paste the marker.
+  const existing = (await api.listReviewComments(pr)).filter((c) => isOwnComment(c, self)).map((c) => c.body ?? "");
   const done = new Set<string>();
   for (const f of report.findings) {
     const s = f.suggestion;
@@ -103,6 +107,11 @@ export async function run(deps: ActionDeps): Promise<number> {
     core.setFailed(`ExpDrift: ${(err as Error).message}`);
     return 2;
   }
+  const forkPolicy = (inp.forkPolicyRaw || "skip").trim();
+  if (forkPolicy !== "skip" && forkPolicy !== "fail") {
+    core.setFailed(`ExpDrift: fork-pr-policy must be skip or fail (got "${forkPolicy}")`);
+    return 2;
+  }
   const isFork = (pr: NonNullable<ActionContext["payload"]["pull_request"]>) => !pr.head.repo || pr.head.repo.full_name !== pr.base.repo.full_name;
 
   if (context.eventName === "pull_request" && context.payload.pull_request && isFork(context.payload.pull_request) && !inp.apiKey) {
@@ -112,6 +121,10 @@ export async function run(deps: ActionDeps): Promise<number> {
     core.setOutput("findings-count", 0);
     core.setOutput("errors-count", 0);
     await core.summary(renderSkipped(reason));
+    if (forkPolicy === "fail") {
+      core.setFailed("ExpDrift: this fork PR was not verified and fork-pr-policy is fail. A maintainer can re-run the check from a branch in this repo.");
+      return 3;
+    }
     return 0;
   }
   if (!inp.apiKey && !deps.source) {
@@ -121,7 +134,14 @@ export async function run(deps: ActionDeps): Promise<number> {
   if (inp.source === "mcp") core.warning("ExpDrift: source 'mcp' is not available in this version; using the Management API.");
   const source =
     deps.source ??
-    new FlagsmithApiSource({ apiKey: inp.apiKey, environmentKey: inp.environmentKey, projectId: inp.projectId || null, apiUrl: inp.apiUrl, dashboardUrl: inp.dashboardUrl });
+    new FlagsmithApiSource({
+      apiKey: inp.apiKey,
+      environmentKey: inp.environmentKey,
+      projectId: inp.projectId || null,
+      apiUrl: inp.apiUrl,
+      dashboardUrl: inp.dashboardUrl,
+      allowInsecureHttp: inp.allowInsecureHttp,
+    });
   const makeTrees = deps.trees ?? defaultTrees;
 
   const check = async (baseSha: string, headSha: string) => {
@@ -171,7 +191,13 @@ export async function run(deps: ActionDeps): Promise<number> {
     for (const w of [...report.warnings, ...report.incompleteReasons]) core.warning(scrub(w, secrets));
     const code = exitCodeFor(report, failOn, inp.failOnApiError);
     if (code === 1) core.setFailed(`ExpDrift: ${report.findings.length} experiment drift findings. See the PR comment.`);
-    else if (code === 3) core.setFailed(`ExpDrift: the check is ${report.status} and fail-on-api-error is true.`);
+    else if (code === 3) {
+      core.setFailed(
+        report.limitReached
+          ? "ExpDrift: the Flagsmith request cap was hit, so the check is incomplete. This always fails; see the PR comment."
+          : `ExpDrift: the check is ${report.status} and fail-on-api-error is true.`,
+      );
+    }
     return code;
   }
 

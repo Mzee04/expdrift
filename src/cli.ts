@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { writeFileSync } from "node:fs";
+import { writeFixSafely } from "./fswrite.ts";
 import { analyze, exitCodeFor, FlagsmithConfigError, parseFailOn } from "./engine.ts";
 import { loadEnvFile, scrub } from "./env.ts";
 import { DEFAULT_API_URL, DEFAULT_DASHBOARD_URL, FlagsmithApiSource } from "./flagsmith/api.ts";
@@ -28,8 +29,10 @@ Environment: FLAGSMITH_API_KEY, FLAGSMITH_ENVIRONMENT_KEY, FLAGSMITH_PROJECT_ID,
              FLAGSMITH_API_URL, FLAGSMITH_DASHBOARD_URL
 
 Exit codes: 0 pass, 1 findings at or above --fail-on, 2 config error or Flagsmith misconfiguration
-            (401/403/404, wrong environment), 3 with --fail-on-api-error: Flagsmith unreachable or the
-            result is incomplete (variations or metric definitions could not be read, request cap hit)`;
+            (401/403/404, a redirect, http:// to a remote host, wrong environment), 3 the request cap
+            was hit (always), or with --fail-on-api-error: Flagsmith unreachable or the result is
+            incomplete (variations, metric definitions or source files could not be read, coverage gaps).
+            snapshot uses the same codes. fix --yes never writes on an incomplete result (exit 3).`;
 
 export interface CliIO {
   out: (s: string) => void;
@@ -75,6 +78,7 @@ function buildSource(flags: Record<string, string | true>, env: Record<string, s
     projectId: env.FLAGSMITH_PROJECT_ID || null,
     apiUrl: str(flags, "api-url") ?? (env.FLAGSMITH_API_URL || DEFAULT_API_URL),
     dashboardUrl: env.FLAGSMITH_DASHBOARD_URL || DEFAULT_DASHBOARD_URL,
+    allowInsecureHttp: env.FLAGSMITH_ALLOW_INSECURE_HTTP === "true",
   });
 }
 
@@ -106,7 +110,16 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
       }
       case "snapshot": {
         const source = buildSource(flags, env);
-        const snap = await source.listRunningExperiments();
+        const strict = !!flags["fail-on-api-error"];
+        let snap;
+        try {
+          snap = await source.listRunningExperiments();
+        } catch (err) {
+          if (!(err instanceof FlagsmithApiError)) throw err;
+          if (err.kind === "config") throw new ConfigError(`Flagsmith misconfiguration: ${err.message}`);
+          io.err(scrub(`${err.kind === "limit" ? "Flagsmith request cap hit" : "Flagsmith unreachable"}: ${err.message}`, [env.FLAGSMITH_API_KEY]));
+          return 3;
+        }
         const json = JSON.stringify(snap, null, 2);
         const output = str(flags, "output");
         if (output) {
@@ -114,7 +127,8 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           io.out(`Wrote ${snap.experiments.length} running experiments to ${output}`);
         } else io.out(json);
         for (const w of snap.incomplete ?? []) io.err(scrub(`incomplete: ${w}`, [env.FLAGSMITH_API_KEY]));
-        return 0;
+        if (snap.limitReached) return 3;
+        return strict && snap.incomplete?.length ? 3 : 0;
       }
       case "check":
       case "fix": {
@@ -138,6 +152,12 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
         }
         if (cmd === "fix") {
           if (!headDir) throw new ConfigError("fix edits files, so it needs a directory head (omit --head or pass --head-dir)");
+          const incomplete = report.status === "incomplete" || report.status === "unavailable" || report.incompleteReasons.length > 0 || !!report.limitReached;
+          for (const w of report.incompleteReasons) io.err(scrub(`incomplete: ${w}`, [env.FLAGSMITH_API_KEY]));
+          if (incomplete && flags.yes) {
+            io.err(`Refusing to apply fixes: the check is ${report.status === "unavailable" ? "unavailable" : "incomplete"}, so the suggestions may rest on partial data. Nothing was written. Fix the cause and re-run.`);
+            return 3;
+          }
           const files = new Map<string, string>();
           for (const f of report.findings) {
             if (f.suggestion && !files.has(f.suggestion.file)) files.set(f.suggestion.file, head.read(f.suggestion.file) ?? "");
@@ -148,9 +168,26 @@ export async function main(argv: string[], io: CliIO): Promise<number> {
           const manual = report.findings.filter((f) => !f.suggestion);
           for (const f of manual) io.out(`manual ${f.rule} ${f.file ?? "flagsmith-config"}${f.line ? `:${f.line}` : ""} ${f.message}`);
           if (flags.yes) {
-            for (const s of res.applied) writeFileSync(`${headDir}/${s.file}`, res.files.get(s.file)!);
-            io.out(`Applied ${res.applied.length} fixes to the working tree. Nothing was committed or pushed, and Flagsmith was not changed.`);
-          } else io.out(`Dry run: ${res.applied.length} fixes ready. Re-run with --yes after a human approves them.`);
+            const written = new Set<string>();
+            let failed = 0;
+            for (const s of res.applied) {
+              if (written.has(s.file)) continue;
+              written.add(s.file);
+              try {
+                writeFixSafely(headDir, s.file, res.files.get(s.file)!, files.get(s.file)!);
+              } catch (err) {
+                failed++;
+                io.err(`not written: ${(err as Error).message}`);
+              }
+            }
+            io.out(`Applied ${res.applied.length} fixes to the working tree${failed ? ` (${failed} ${failed === 1 ? "file was" : "files were"} not written, see above)` : ""}. Nothing was committed or pushed, and Flagsmith was not changed.`);
+            return failed ? 2 : 0;
+          }
+          if (incomplete) {
+            io.out(`Dry run: ${res.applied.length} fixes found, but the check is incomplete, so --yes will refuse to apply them until it is complete.`);
+            return strict || report.limitReached ? 3 : 0;
+          }
+          io.out(`Dry run: ${res.applied.length} fixes ready. Re-run with --yes after a human approves them.`);
           return 0;
         }
         const format = str(flags, "format") ?? "text";

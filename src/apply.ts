@@ -1,5 +1,5 @@
 import { code } from "./rules/util.ts";
-import type { GitHubApi } from "./github.ts";
+import { FixBranchConflictError, type GitHubApi } from "./github.ts";
 import { esc } from "./report/markdown.ts";
 import { applySuggestions } from "./report/suggestions.ts";
 import type { Report } from "./types.ts";
@@ -28,8 +28,10 @@ export type ApplyResult =
  * 3. the check runs for the PR's current head SHA, and the fix is built from files at that SHA;
  * 4. right before the branch is created the PR head is re-read, and the job aborts if it moved;
  * 5. a NEW branch and a SEPARATE PR targeting the PR's head branch (an existing ExpDrift fix
- *    branch/PR for the same head is reused). It never pushes to the PR branch or touches Flagsmith.
- * "likely" findings are never applied.
+ *    branch/PR for the same head is reused, but never force-pushed over anyone's commits);
+ * 6. after the branch is written and before the PR is opened, the head is re-read once more.
+ * It never pushes to the PR branch or touches Flagsmith. Only "certain" suggestions that are not
+ * manual-only are applied, and nothing is applied when the check is incomplete or unavailable.
  */
 export async function applyFixes({ api, prNumber, commenter, repoFullName, analyze }: ApplyArgs): Promise<ApplyResult> {
   const permission = await api.getPermission(commenter);
@@ -42,8 +44,14 @@ export async function applyFixes({ api, prNumber, commenter, repoFullName, analy
   }
   const headSha = pr.head.sha;
   const report = await analyze(pr.base.sha, headSha);
+  if (report.status === "incomplete" || report.status === "unavailable" || report.incompleteReasons.length || report.limitReached) {
+    return {
+      status: "refused",
+      reason: `The check is ${report.status === "unavailable" ? "unavailable" : "incomplete"}${report.incompleteReasons.length ? ` (${report.incompleteReasons.map(esc).join(" ")})` : ""}, so ExpDrift will not apply fixes built on partial data. Fix the cause and reply ${code("/expdrift apply")} again.`,
+    };
+  }
   const fixable = report.findings.filter((f) => f.suggestion);
-  const certain = fixable.filter((f) => f.confidence !== "likely");
+  const certain = fixable.filter((f) => f.confidence !== "likely" && !f.suggestion!.manual);
   if (!certain.length) {
     const likely = fixable.length - certain.length;
     return { status: "nothing", reason: likely ? `The ${likely} suggested ${likely === 1 ? "fix is" : "fixes are"} only likely matches, which ExpDrift never applies automatically. Review the suggestions by hand.` : "No findings have an automatic fix." };
@@ -55,8 +63,10 @@ export async function applyFixes({ api, prNumber, commenter, repoFullName, analy
     const text = await api.getFile(path, headSha);
     if (text !== null) files.set(path, text);
   }
-  const res = applySuggestions(files, fixable);
-  const skipped = res.skipped.map((s) => `${code(`${s.file}:${s.line}`)}: ${esc(s.detail)}`);
+  // Only certain, automatic suggestions reach the patch; the rest are listed as not applied.
+  const res = applySuggestions(files, certain);
+  const manualSkips = fixable.filter((f) => !certain.includes(f)).map((f) => `${code(`${f.suggestion!.file}:${f.suggestion!.line}`)}: ${esc(`${f.rule} is a likely match or a manual-only suggestion, so it is never applied automatically. Review it and edit by hand.`)}`);
+  const skipped = [...manualSkips, ...res.skipped.map((s) => `${code(`${s.file}:${s.line}`)}: ${esc(s.detail)}`)];
   if (!res.applied.length) return { status: "nothing", reason: `No fix could be applied. ${skipped.join(" ")}` };
 
   const now = await api.getPull(prNumber);
@@ -65,21 +75,40 @@ export async function applyFixes({ api, prNumber, commenter, repoFullName, analy
   }
   const changed = new Map([...res.files].filter(([p]) => res.applied.some((s) => s.file === p)));
   const newBranch = `expdrift/fix-pr-${pr.number}-${headSha.slice(0, 7)}`;
-  const opened = await api.createFixPullRequest({
-    baseBranch: pr.head.ref,
-    parentSha: headSha,
-    newBranch,
-    files: changed,
-    message: `fix: restore Flagsmith experiment names and identity (ExpDrift, PR #${pr.number})`,
-    title: `ExpDrift fixes for #${pr.number}`,
-    body: [
-      `Opened by ExpDrift after ${code(commenter)} (${permission}) replied ${code("/expdrift apply")} on #${pr.number}, checked at ${code(headSha.slice(0, 7))}.`,
-      "",
-      ...res.applied.map((s) => `- ${code(`${s.file}:${s.line}`)}: ${code(s.original.trim())} → ${code(s.replacement.trim())}`),
-      ...(skipped.length ? ["", "Not applied:", ...skipped.map((s) => `- ${s}`)] : []),
-      "",
-      "Review and merge this into the PR branch yourself. ExpDrift did not push to your branch and did not change Flagsmith.",
-    ].join("\n"),
-  });
+  let moved: string | null = null;
+  let opened;
+  try {
+    opened = await api.createFixPullRequest({
+      beforeOpen: async () => {
+        const again = await api.getPull(prNumber);
+        if (again.head.sha !== headSha) {
+          moved = again.head.sha;
+          throw new HeadMovedError();
+        }
+      },
+      baseBranch: pr.head.ref,
+      parentSha: headSha,
+      newBranch,
+      files: changed,
+      message: `fix: restore Flagsmith experiment names and identity (ExpDrift, PR #${pr.number})`,
+      title: `ExpDrift fixes for #${pr.number}`,
+      body: [
+        `Opened by ExpDrift after ${code(commenter)} (${permission}) replied ${code("/expdrift apply")} on #${pr.number}, checked at ${code(headSha.slice(0, 7))}.`,
+        "",
+        ...res.applied.map((s) => `- ${code(`${s.file}:${s.line}`)}: ${code(s.original.trim())} → ${code(s.replacement.trim())}`),
+        ...(skipped.length ? ["", "Not applied:", ...skipped.map((s) => `- ${s}`)] : []),
+        "",
+        "Review and merge this into the PR branch yourself. ExpDrift did not push to your branch and did not change Flagsmith.",
+      ].join("\n"),
+    });
+  } catch (err) {
+    if (err instanceof HeadMovedError && moved) {
+      return { status: "aborted", reason: `The PR head moved from ${code(headSha.slice(0, 7))} to ${code(String(moved).slice(0, 7))} while ExpDrift was preparing the fix, so no fix PR was opened. The branch ${code(newBranch)} was written but has no PR; delete it if you don't need it. Reply ${code("/expdrift apply")} again to check the new head.` };
+    }
+    if (err instanceof FixBranchConflictError) return { status: "refused", reason: esc(err.message) };
+    throw err;
+  }
   return { status: "opened", number: opened.number, url: opened.url, applied: res.applied.length, reused: !!opened.reused, skipped };
 }
+
+class HeadMovedError extends Error {}
