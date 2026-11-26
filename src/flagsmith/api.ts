@@ -11,7 +11,7 @@ import {
   totalExposures,
   type MvOption,
 } from "./schemas.ts";
-import type { ExperimentSource } from "./source.ts";
+import { FlagsmithApiError, type ExperimentSource } from "./source.ts";
 
 export interface ApiSourceOptions {
   apiUrl?: string;
@@ -26,6 +26,8 @@ export interface ApiSourceOptions {
   concurrency?: number;
   /** Also read exposure counts (display only, one extra request per experiment). Default false. */
   includeExposures?: boolean;
+  /** Allow plain http:// to a non-local API host (off by default). */
+  allowInsecureHttp?: boolean;
 }
 
 export const DEFAULT_CONCURRENCY = 6;
@@ -47,6 +49,7 @@ export class FlagsmithApiSource implements ExperimentSource {
       fetch: opts.fetch,
       sleep: opts.sleep,
       maxRequests: opts.maxRequests,
+      allowInsecureHttp: opts.allowInsecureHttp,
     });
   }
 
@@ -54,6 +57,16 @@ export class FlagsmithApiSource implements ExperimentSource {
     const env = encodeURIComponent(this.#opts.environmentKey);
     const warnings: string[] = [];
     const incomplete: string[] = [];
+    let limitReached = false;
+    /**
+     * Setup problems (401/403/404, refused redirect or http) fail the whole check; the request cap is
+     * remembered so it always fails; anything else (outage, unexpected shape) makes the result incomplete.
+     */
+    const softFail = (err: unknown): string => {
+      if (err instanceof FlagsmithApiError && err.kind === "config") throw err;
+      if (err instanceof FlagsmithApiError && err.kind === "limit") limitReached = true;
+      return (err as Error).message;
+    };
     const items = [];
     let next: string | null = `/api/v1/environments/${env}/experiments/?status=running`;
     while (next) {
@@ -73,7 +86,7 @@ export class FlagsmithApiSource implements ExperimentSource {
             const metric = metricSchema.parse(raw);
             return { name: metric.name, event: metricEvent(metric.definition) };
           })
-          .catch((err: Error) => ({ error: err.message }));
+          .catch((err: unknown) => ({ error: softFail(err) }));
         metricCache.set(id, p);
       }
       return p;
@@ -86,7 +99,7 @@ export class FlagsmithApiSource implements ExperimentSource {
         try {
           options = await this.#readAllOptions(e.feature.id);
         } catch (err) {
-          incomplete.push(`Could not read the variations of flag ${e.feature.name} (${(err as Error).message}), so variation keys were not checked against the live list.`);
+          incomplete.push(`Could not read the variations of flag ${e.feature.name} (${softFail(err)}), so variation keys were not checked against the live list.`);
         }
       }
       const variations: Variation[] = options.map((o) => ({ id: o.id, key: o.key ?? null, value: mvValue(o) }));
@@ -132,7 +145,7 @@ export class FlagsmithApiSource implements ExperimentSource {
           : null,
       };
     });
-    return { fetchedAt: new Date().toISOString(), source: this.name, experiments, warnings, incomplete: [...new Set(incomplete)] };
+    return { fetchedAt: new Date().toISOString(), source: this.name, experiments, warnings, incomplete: [...new Set(incomplete)], ...(limitReached ? { limitReached } : {}) };
   }
 
   /** Reads every variation of a flag, following pagination (same-origin only, enforced by the client). */

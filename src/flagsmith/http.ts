@@ -2,7 +2,7 @@ import { FlagsmithApiError } from "./source.ts";
 
 export type FetchLike = (
   url: string,
-  init: { method: "GET"; headers: Record<string, string>; signal?: AbortSignal },
+  init: { method: "GET"; headers: Record<string, string>; signal?: AbortSignal; redirect?: "manual" },
 ) => Promise<{
   status: number;
   headers: { get(name: string): string | null };
@@ -17,6 +17,16 @@ export interface GetOnlyClientOptions {
   maxRetries?: number;
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Allow plain http:// to a host that is not local. Off by default: the API key would travel in clear text. */
+  allowInsecureHttp?: boolean;
+}
+
+/** Hosts where plain http:// is accepted: loopback, Docker's host alias and single-label names (compose services). */
+export function isLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "host.docker.internal") return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(h)) return true;
+  return /^[a-z0-9-]+$/.test(h) && !/^\d+$/.test(h);
 }
 
 export const DEFAULT_MAX_REQUESTS = 500;
@@ -28,7 +38,8 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
  *
  * The Api-Key header is only ever sent to the configured API origin: absolute URLs (such as a
  * paginated `next` link) on the same host are rebuilt on the configured origin from their path and
- * query, and URLs on any other host are refused.
+ * query, and URLs on any other host are refused. Redirects are never followed (a 3xx is a setup
+ * problem), and the API URL must be https:// unless it is a local or Docker host.
  */
 export class GetOnlyClient {
   readonly baseUrl: string;
@@ -39,6 +50,7 @@ export class GetOnlyClient {
   readonly #maxRetries: number;
   readonly #timeoutMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #allowInsecureHttp: boolean;
   requests = 0;
 
   constructor(opts: GetOnlyClientOptions) {
@@ -50,10 +62,22 @@ export class GetOnlyClient {
     this.#maxRetries = opts.maxRetries ?? 3;
     this.#timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.#allowInsecureHttp = !!opts.allowInsecureHttp;
   }
 
   /** Resolves a path or a same-host absolute URL against the configured origin. Throws for any other host. */
   #resolve(pathOrUrl: string): string {
+    const scheme = this.#origin.protocol;
+    if (scheme !== "https:" && scheme !== "http:") {
+      throw new FlagsmithApiError(`The Flagsmith API URL must start with https:// (got ${scheme})`, null, "config");
+    }
+    if (scheme === "http:" && !this.#allowInsecureHttp && !isLocalHost(this.#origin.hostname)) {
+      throw new FlagsmithApiError(
+        `Refusing to send the API key over plain http to ${this.#origin.hostname}: use an https:// API URL (http is only accepted for localhost and Docker hosts)`,
+        null,
+        "config",
+      );
+    }
     if (!/^[a-z][a-z0-9+.-]*:/i.test(pathOrUrl)) return `${this.baseUrl}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
     let u: URL;
     try {
@@ -87,6 +111,7 @@ export class GetOnlyClient {
           method: "GET",
           headers: { Authorization: `Api-Key ${this.#apiKey}`, Accept: "application/json" },
           signal: ctrl.signal,
+          redirect: "manual",
         });
       } catch (err) {
         clearTimeout(timer);
@@ -110,6 +135,16 @@ export class GetOnlyClient {
       try {
         if (res.status === 401 || res.status === 403) {
           throw new FlagsmithApiError(`Flagsmith returned ${res.status}: check the API key and that it can view this environment`, res.status, "config");
+        }
+        if (res.status >= 300 && res.status < 400) {
+          const to = res.headers.get("location");
+          let host = "";
+          try {
+            host = to ? ` to ${new URL(to, url).host}` : "";
+          } catch {
+            host = "";
+          }
+          throw new FlagsmithApiError(`Flagsmith answered with a redirect (${res.status}${host}); ExpDrift never follows redirects. Set the API URL to the final address`, res.status, "config");
         }
         if (res.status === 404) {
           throw new FlagsmithApiError(`Flagsmith returned 404 for ${new URL(url).pathname}: check the environment key, project id and API URL`, 404, "config");

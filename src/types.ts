@@ -49,6 +49,8 @@ export interface ExperimentSnapshot {
   warnings: string[];
   /** Reasons the snapshot is not complete (variations or metric definitions that could not be read). Empty = complete. */
   incomplete?: string[];
+  /** True when the per-run request cap was hit while reading. Always fails the check. */
+  limitReached?: boolean;
 }
 
 export type CallKind = "exposure" | "track" | "identify" | "compare";
@@ -85,11 +87,30 @@ export interface CallSite {
   lineText: string;
   /** For browser track calls: whether identify() appears earlier in the same module. */
   identifiedBefore?: boolean;
+  /** The enclosing function (file + start offset), or the file itself at module level. Used to prove two calls see the same variable. */
+  scope?: string;
+  /**
+   * When the enclosing function is a named, module-private function of this file: its parameters
+   * and every place it is called. Lets ED005 prove that `user` in two helper functions is the same
+   * value (both are only ever called from one scope with the same variable). Absent otherwise.
+   */
+  scopeFn?: ScopeFunction;
+}
+
+export interface ScopeFunction {
+  params: string[];
+  /** Referenced other than by a direct call in this file (exported, passed as a callback...): callers unknown. */
+  escapes: boolean;
+  calls: { scope: string; args: string[] }[];
 }
 
 export interface ScanResult {
   files: string[];
   calls: CallSite[];
+  /** Source files that were listed but could not be read, so they were not scanned. */
+  unreadable?: string[];
+  /** Source files left out on purpose (symlinks that point outside the repo). */
+  skipped?: string[];
 }
 
 export interface Finding {
@@ -113,6 +134,8 @@ export interface Suggestion {
   line: number;
   original: string;
   replacement: string;
+  /** Shown to the reviewer but never applied automatically (`/expdrift apply`, `expdrift fix`). */
+  manual?: boolean;
 }
 
 /**
@@ -136,4 +159,6 @@ export interface Report {
   checkedAt: string;
   /** Kept for compatibility: true when status is "unavailable". */
   apiError: boolean;
+  /** The per-run request cap was hit. Fails the check (exit 3) even without strict mode. */
+  limitReached?: boolean;
 }
