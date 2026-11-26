@@ -1,3 +1,7 @@
+# Security: this workflow passes your Flagsmith key to the action, so pin the action to a full commit
+# SHA you have reviewed. Never point uses at the local path (that runs the PR's own code with your secrets), and never
+# switch to pull_request_target with a checkout of the PR head. Fork PRs get no secrets and are reported
+# as skipped (unverified).
 name: ExpDrift
 on:
   pull_request:
@@ -14,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ./   # in a consumer repo: <owner>/expdrift@v0
+      - uses: Mzee04/expdrift@dc4cdba1bf8a71c4ddb090617e81ef9520e94396   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
@@ -35,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ./   # in a consumer repo: <owner>/expdrift@v0
+      - uses: Mzee04/expdrift@dc4cdba1bf8a71c4ddb090617e81ef9520e94396   # pinned commit; update deliberately, never use ./ or a branch
         with:
           flagsmith-api-key: ${{ secrets.FLAGSMITH_API_KEY }}
           flagsmith-environment-key: ${{ vars.FLAGSMITH_ENVIRONMENT_KEY }}
